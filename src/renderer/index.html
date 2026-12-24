@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file: blob:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; media-src 'self' file: blob:; connect-src 'none'">
+<title>VerseFlow</title>
+<link rel="stylesheet" href="stage.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">VerseFlow</div>
+    <div class="menu">
+      <button id="mNew" title="Start an empty schedule">New schedule</button>
+      <button id="mOpen" title="Open a saved schedule">Open</button>
+      <button id="mSave" title="Save this schedule to a file">Save</button>
+    </div>
+    <div class="spacer"></div>
+    <label class="outsel">Output <select id="selOutput"></select></label>
+    <button id="btnTheme" title="Switch between the light and dark window theme">Light / Dark</button>
+    <button id="btnSettings">Settings</button>
+  </header>
+
+  <main id="top">
+    <section class="panel" id="schedule">
+      <div class="phead"><h2>Schedule</h2><div class="tools"><button id="schedUp" title="Move up">&#9650;</button><button id="schedDown" title="Move down">&#9660;</button><button id="schedDel" title="Remove from schedule">Remove</button></div></div>
+      <ul id="schedList"></ul>
+      <div class="empty" id="schedEmpty">Double-click a song, scripture, announcement or picture below to send it live. Right-click it to add it to the service.</div>
+    </section>
+    <div class="splitter v" id="spl1" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the Schedule panel (drag, or use the arrow keys; double-click to reset)"></div>
+
+    <section class="panel" id="preview">
+      <div class="phead"><h2>Preview</h2><span class="sub" id="prevTitle"></span><div class="tools">
+        <button id="btnPrevView" class="viewbtn" aria-haspopup="menu" title="How the slides are shown">View &#9662;</button><input type="range" class="thumbsz" id="thumbPrev" min="120" max="420" step="10" aria-label="Icon size" title="Icon size" hidden>
+        <button id="btnBg" title="Choose a different background for this item">Background&hellip;</button>
+        <button id="btnGoLive" class="primary" title="Send the selected slide live (or double-click it)">Go Live</button></div></div>
+      <div id="prevGrid" class="slidegrid"></div>
+      <div class="empty" id="prevEmpty">Select an item to see its slides. Double-click a slide to send it live.</div>
+    </section>
+    <div class="splitter v" id="spl2" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the Live panel (drag, or use the arrow keys; double-click to reset)"></div>
+
+    <section class="panel" id="live">
+      <div class="phead"><h2>Live</h2>
+        <div class="tools big"><button id="btnLogo" title="Logo (F2)">Logo</button><button id="btnBlack" title="Black (F3)">Black</button><button id="btnClear" title="Clear (F4)">Clear</button></div>
+      </div>
+      <div id="liveTop">
+        <div id="monitor"></div>
+      <div class="livebar">
+        <button id="btnPrev" title="Previous slide (&larr;)">&#9664; Prev</button>
+        <span id="liveInfo">Nothing live</span>
+        <button id="btnNext" title="Next slide (&rarr; or Space)">Next &#9654;</button>
+      </div>
+      <div class="livebar two">
+        <div class="seg" id="refToggle" role="group" aria-label="Scripture display" title="Toggle between the full verse and the reference only (F8)">
+          <button data-ref="0">Full verse</button><button data-ref="1">Reference only</button>
+        </div>
+        <select id="selFx" title="Slide transition"></select>
+      </div>
+      <div id="voiceBox">
+        <div class="vrow">
+          <button id="btnVoice" class="mic" title="Listen to the sermon / singing (F9)"><span class="dot"></span>Voice</button>
+          <div class="meter"><i id="vLevel"></i></div>
+          <span id="vStatus">Off</span>
+        </div>
+        <div id="vProgress" hidden><i></i></div>
+        <div id="vHeard" aria-live="polite"></div>
+        <div id="suggest" hidden><span id="suggestText"></span><button id="suggestGo">Go live</button><button id="suggestNo" class="ghost">Dismiss</button></div>
+      </div>
+      </div>
+      <div class="splitter h" id="spl4" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Resize the Live monitor and controls (drag, or use the up and down arrow keys; double-click to reset)"></div>
+      <div class="phead slim"><h2>Slides</h2><span class="sub" id="liveTitle"></span><div class="tools"><button id="btnLiveView" class="viewbtn" aria-haspopup="menu" title="How the live slides are shown">View &#9662;</button><input type="range" class="thumbsz" id="thumbLive" min="120" max="420" step="10" aria-label="Icon size" title="Icon size" hidden></div></div>
+      <div id="liveGrid" class="slidegrid"></div>
+      <div class="empty" id="liveEmpty">Nothing is live. The slides of the song, verse or announcement that is live appear here; double-click one to show it.</div>
+    </section>
+  </main>
+
+  <div class="splitter h" id="spl3" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Resize the resource panel (drag, or use the up and down arrow keys; double-click to reset)"></div>
+  <section id="resources">
+    <nav id="resTabs">
+      <button data-tab="songs" class="on">Songs</button>
+      <button data-tab="scriptures">Scriptures</button>
+      <button data-tab="media">Media</button>
+      <button data-tab="announcements">Announcements</button>
+      <button data-tab="timers">Timers</button>
+    </nav>
+    <div id="resBody"></div>
+  </section>
+  <footer id="status"><span id="statusMsg">Ready</span><span class="spacer"></span><span id="statusRemote"></span></footer>
+</div>
+
+<div id="toasts"></div>
+<div id="modal" hidden><div class="sheet" role="dialog" aria-modal="true"><div class="shead"><h3 id="modalTitle"></h3><button id="modalClose" aria-label="Close">&times;</button></div><div id="modalBody"></div></div></div>
+
+<template id="tplSettings">
+  <div class="tabs" id="setTabs"><button data-t="general" class="on">Profile &amp; output</button><button data-t="display">Transitions</button><button data-t="scripture">Scripture</button><button data-t="voice">Voice</button><button data-t="ann">Announcements</button><button data-t="themes">Themes</button><button data-t="remote">Phone &amp; OBS</button></div>
+  <div class="tabpane" data-p="general">
+    <h4>EasyWorship profile</h4>
+    <p class="hint">Choose a <b>copy</b> of your EasyWorship profile folder (the one containing <code>Databases</code>). It is only read, never changed.</p>
+    <div class="row"><input type="text" data-key="profilePath" id="inProfile" placeholder="/path/to/Profile"><button id="btnBrowseProfile">Browse&hellip;</button><button id="btnScan">Scan</button></div>
+    <pre id="scanReport" class="report" hidden></pre>
+    <div class="row"><label class="chk"><input type="checkbox" id="impSongs" checked> Songs</label><label class="chk"><input type="checkbox" id="impMedia" checked> Pictures &amp; videos</label><button id="btnImport" class="primary">Import</button></div>
+    <div id="importProg" class="hint"></div>
+    <h4>Display and behaviour</h4>
+    <label class="f">Window theme <select data-key="ui.theme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">Same as the computer</option></select></label>
+    <label class="f">Double-click on a song, scripture, announcement or picture <select data-key="ui.dblClick"><option value="live">Send it live</option><option value="schedule+live">Add it to the schedule and send it live</option></select></label>
+    <label class="f">Projector / output screen <select id="setOutput"></select></label>
+    <div class="row"><span class="hint" id="logoInfo"></span><button id="btnLogoBg">Choose logo background&hellip;</button><button id="btnLogoClear">Clear</button></div>
+    <label class="chk"><input type="checkbox" data-key="kenBurns"> Slow zoom and pan on pictures (Ken Burns)</label>
+  </div>
+  <div class="tabpane" data-p="display" hidden>
+    <label class="f">Slide transition <select data-key="transition.effect" class="fxsel"></select></label>
+    <label class="f">Black transition <select data-key="transition.black" class="fxsel"></select></label>
+    <label class="f">Clear transition <select data-key="transition.clear" class="fxsel"></select></label>
+    <label class="f">Logo transition <select data-key="transition.logo" class="fxsel"></select></label>
+    <label class="f">Duration (ms) <input type="number" min="0" max="3000" step="50" data-key="transition.duration"></label>
+    <p class="hint">&ldquo;Random&rdquo; picks a different effect each time. &ldquo;Word cascade&rdquo; reveals text word by word.</p>
+  </div>
+  <div class="tabpane" data-p="scripture" hidden>
+    <label class="f">Default Bible <select data-key="scripture.version" id="setVersion"></select></label>
+    <label class="chk"><input type="checkbox" data-key="scripture.breakOnVerse"> Break on new verse (every verse of a passage gets its own slide)</label>
+    <label class="chk"><input type="checkbox" data-key="scripture.verseNumbers"> Show verse numbers</label>
+    <label class="chk"><input type="checkbox" data-key="scripture.showReference"> Show reference</label>
+    <label class="f">Reference location <select data-key="scripture.refPosition"><option value="bottom">After each slide (below the verse)</option><option value="top">Above the verse</option></select></label>
+    <label class="f">Break long passages after <input type="text" data-key="scripture.delimiters" maxlength="8" style="width:5em"></label>
+    <p class="hint">When a passage does not fit at the smallest font size it is split only after these marks (comma, full stop, colon, semicolon). Verse ends are always allowed.</p>
+    <p class="hint">The full verse / reference only choice is now the button on the Live panel (or F8) &ndash; no need to come here.</p>
+    <div class="row"><button id="btnImportBible">Import a Bible&hellip;</button><span class="hint">JSON, CSV/TSV, Zefania XML or OSIS XML</span></div>
+  </div>
+  <div class="tabpane" data-p="voice" hidden>
+    <label class="f">Microphone <select data-key="voice.device" id="setMic"><option value="">Default</option></select></label>
+    <label class="f">Speech model <select data-key="voice.model"><option value="Xenova/whisper-tiny.en">Tiny (fastest, ~40 MB)</option><option value="Xenova/whisper-base.en">Base (recommended, ~75 MB)</option><option value="Xenova/whisper-small.en">Small (most accurate, ~250 MB, needs a fast PC)</option></select></label>
+    <label class="chk"><input type="checkbox" data-key="voice.followLyrics"> Advance song slides while it is sung</label>
+    <label class="chk"><input type="checkbox" data-key="voice.followScripture"> Advance scripture slides while it is read</label>
+    <label class="chk"><input type="checkbox" data-key="voice.detectRefs"> Detect spoken references (&ldquo;John chapter three verse sixteen&rdquo;)</label>
+    <label class="chk"><input type="checkbox" data-key="voice.detectQuotes"> Detect verses that are quoted without a reference</label>
+    <label class="chk"><input type="checkbox" data-key="voice.detectSongs"> Detect songs from the first lines sung</label>
+    <label class="chk"><input type="checkbox" data-key="voice.commands"> Voice commands (&ldquo;next&rdquo;, &ldquo;black&rdquo;, &ldquo;KJV&rdquo;, &ldquo;go to Romans 8 28&rdquo;)</label>
+    <label class="f">Wake word for commands (optional) <input type="text" data-key="voice.wakeWord" placeholder="e.g. verse flow"></label>
+    <label class="f">Detected scripture <select data-key="voice.refMode"><option value="suggest">Show in Preview and ask me</option><option value="auto">Go live automatically</option></select></label>
+    <label class="f">Detected song <select data-key="voice.songMode"><option value="suggest">Show in Preview and ask me</option><option value="auto">Go live automatically</option></select></label>
+    <label class="f">Match confidence needed <input type="range" min="0.5" max="0.95" step="0.05" data-key="voice.sensitivity"></label>
+    <label class="f">Advance a slide when this much of its last line is heard <input type="range" min="0.4" max="0.95" step="0.05" data-key="voice.endCover"></label>
+    <p class="hint">Speech recognition runs on this computer. The speech model is downloaded once; after that no internet is needed.</p>
+  </div>
+  <div class="tabpane" data-p="ann" hidden>
+    <label class="f">Long announcements are shortened to at most this many lines <input type="number" min="1" max="6" data-key="announcements.maxLines"></label>
+    <label class="chk"><input type="checkbox" data-key="ai.enabled"> Use Claude for better summaries (needs internet and an API key)</label>
+    <label class="f">API key <input type="password" data-key="ai.apiKey" autocomplete="off"></label>
+    <label class="f">Model <input type="text" data-key="ai.model"></label>
+  </div>
+  <div class="tabpane" data-p="themes" hidden>
+    <label class="f">Edit theme <select id="themeSel"><option value="song">Songs</option><option value="scripture">Scriptures</option><option value="announcement">Announcements</option></select></label>
+    <div class="grid2">
+      <label class="f">Font <input type="text" data-key="themes.$T.font.family"></label>
+      <label class="f">Colour <input type="color" data-key="themes.$T.font.color"></label>
+      <label class="f">Largest size <input type="number" min="20" max="200" data-key="themes.$T.font.size"></label>
+      <label class="f">Smallest size before breaking <input type="number" min="20" max="200" data-key="themes.$T.font.minSize"></label>
+      <label class="f">Weight <select data-key="themes.$T.font.weight"><option value="400">Regular</option><option value="600">Semi-bold</option><option value="700">Bold</option></select></label>
+      <label class="f">Align <select data-key="themes.$T.font.align"><option>left</option><option>center</option><option>right</option></select></label>
+      <label class="f">Vertical <select data-key="themes.$T.font.valign"><option>top</option><option>middle</option><option>bottom</option></select></label>
+      <label class="f">Background type <select data-key="themes.$T.bg.kind"><option value="gradient">Gradient (CSS)</option><option value="color">Colour (CSS)</option><option value="image">Picture</option><option value="video">Video</option></select></label>
+    </div>
+    <div class="row"><input type="text" data-key="themes.$T.bg.value" id="themeBg"><button id="btnThemeBg">Choose file&hellip;</button></div>
+    <div class="row"><label class="chk"><input type="checkbox" data-key="themes.$T.font.shadow"> Shadow</label><label class="chk"><input type="checkbox" data-key="themes.$T.font.outline"> Outline</label><label class="chk"><input type="checkbox" data-key="themes.$T.font.caps"> Capitals</label></div>
+    <div class="grid4"><label class="f">Left <input type="number" data-key="themes.$T.margins.l"></label><label class="f">Top <input type="number" data-key="themes.$T.margins.t"></label><label class="f">Right <input type="number" data-key="themes.$T.margins.r"></label><label class="f">Bottom <input type="number" data-key="themes.$T.margins.b"></label></div>
+  </div>
+  <div class="tabpane" data-p="remote" hidden>
+    <label class="chk"><input type="checkbox" data-key="remote.enabled"> Enable phone remote and OBS overlay (restart to apply)</label>
+    <label class="f">Port <input type="number" data-key="remote.port" min="1024" max="65535"></label>
+    <div id="remoteInfo"></div>
+  </div>
+</template>
+
+<script src="../lib/books.js"></script>
+<script src="../lib/bible.js"></script>
+<script src="../lib/splitter.js"></script>
+<script src="../lib/spoken.js"></script>
+<script src="../lib/matcher.js"></script>
+<script src="../lib/summarize.js"></script>
+<script src="stage.js"></script>
+<script src="slides.js"></script>
+<script src="voice.js"></script>
+<script src="ui.js"></script>
+<script src="editors.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

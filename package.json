@@ -1,0 +1,101 @@
+{
+  "name": "verseflow",
+  "productName": "VerseFlow",
+  "version": "1.1.0",
+  "description": "Church presentation software: EasyWorship-style workflow with voice-driven scripture and lyric following.",
+  "main": "main.js",
+  "author": "Your Church Media Team",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/splitter.test.js tests/spoken.test.js tests/matcher.test.js tests/summarize.test.js tests/ew-import.test.js",
+    "dist:win": "electron-builder --win nsis",
+    "dist:linux": "electron-builder --linux deb AppImage",
+    "dist": "electron-builder",
+    "smoke": "electron --no-sandbox --disable-gpu scripts/smoke.js",
+    "pack": "electron-builder --dir"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "sql.js": "^1.13.0"
+  },
+  "optionalDependencies": {
+    "@huggingface/transformers": "^3.7.0"
+  },
+  "devDependencies": {
+    "electron": "^41.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "org.verseflow.app",
+    "productName": "VerseFlow",
+    "asar": false,
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "data/**/*",
+      "package.json",
+      "!**/*.map",
+      "!node_modules/onnxruntime-web/**",
+      "!node_modules/onnxruntime-node/bin/napi-v3/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v3/*/arm64/**",
+      "!node_modules/sql.js/dist/*-debug.*",
+      "!node_modules/sql.js/dist/sql-asm*",
+      "!node_modules/sql.js/dist/sql-memory-growth*",
+      "!node_modules/sql.js/dist/sql-wasm-browser*",
+      "!node_modules/sql.js/dist/worker*",
+      "!node_modules/sql.js/dist/*.d.ts"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v3/linux/**"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "VerseFlow"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Office",
+      "maintainer": "Your Church Media Team <media@example.org>",
+      "synopsis": "Church presentation software",
+      "description": "Songs, scripture and announcements with voice-driven slides.",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v3/win32/**"
+      ]
+    }
+  },
+  "homepage": "https://example.org/verseflow"
+}

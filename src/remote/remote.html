@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>VerseFlow remote</title>
+<style>
+:root{--bg:#14171c;--p:#1d2127;--p2:#2a303a;--line:#363d48;--t:#e7eaee;--d:#9aa3af;--a:#3d8bd9;--live:#d9484a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:16px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) 12px 24px}
+h1{font-size:15px;margin:12px 0 8px;color:var(--d);font-weight:600}
+.now{background:var(--p);border:1px solid var(--line);border-radius:10px;padding:12px;min-height:7.5em}.now .r{color:#f2d98b;font-weight:600;margin-bottom:4px}.now .tx{white-space:pre-wrap}.now .m{color:var(--d);font-size:13px;margin-top:8px}
+.row{display:grid;gap:8px;margin:10px 0}.c2{grid-template-columns:1fr 1fr}.c3{grid-template-columns:1fr 1fr 1fr}
+button{background:var(--p2);color:var(--t);border:1px solid var(--line);border-radius:10px;padding:14px 8px;font:inherit;font-weight:600}button:active{background:#3a4352}
+button.big{padding:26px 8px;font-size:20px}button.on{background:#2d6fb3;border-color:var(--a)}button.rec.on{background:#7b2a2c;border-color:var(--live)}
+input{width:100%;background:#0f1216;color:var(--t);border:1px solid var(--line);border-radius:10px;padding:13px;font:inherit}
+ul{list-style:none;margin:0;padding:0}li{padding:12px;border-bottom:1px solid #272c34;background:var(--p)}li:first-child{border-radius:10px 10px 0 0}li:last-child{border-radius:0 0 10px 10px}li.sel{background:#26405c}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chips button{padding:8px 12px;font-weight:500}
+#off{display:none;background:#5a2224;padding:8px 12px;border-radius:8px;margin-top:8px}
+</style></head><body>
+<div id="off">Disconnected &ndash; reconnecting&hellip;</div>
+<h1>Now showing</h1>
+<div class="now"><div class="r" id="ref"></div><div class="tx" id="tx">Nothing live</div><div class="m" id="meta"></div></div>
+<div class="row c2"><button class="big" id="prev">&#9664; Prev</button><button class="big" id="next">Next &#9654;</button></div>
+<div class="row c3"><button id="logo">Logo</button><button id="black">Black</button><button id="clear">Clear</button></div>
+<div class="row c2"><button id="refToggle">Reference only</button><button id="voice" class="rec">Voice</button></div>
+<h1>Show a scripture</h1>
+<div class="row" style="grid-template-columns:1fr auto"><input id="goto" placeholder="e.g. John 3 16 or Romans 8:28-30" enterkeyhint="go" autocapitalize="off"><button id="go">Show</button></div>
+<h1>Slides</h1><div class="chips" id="slides"></div>
+<h1>Schedule</h1><ul id="sched"></ul>
+<script>
+const t=new URLSearchParams(location.search).get('t'), $=id=>document.getElementById(id);
+const cmd=(c,a)=>fetch('/cmd?t='+encodeURIComponent(t),{method:'POST',body:JSON.stringify({cmd:c,arg:a})}).catch(()=>{});
+['prev','next','logo','black','clear','refToggle','voice'].forEach(c=>$(c).onclick=()=>cmd(c));
+$('go').onclick=()=>{const v=$('goto').value.trim();if(v){cmd('goto',v);$('goto').blur();}};
+$('goto').onkeydown=e=>{if(e.key==='Enter')$('go').click()};
+function draw(s){ if(!s)return;
+  $('ref').textContent=s.ref||''; $('tx').textContent=s.black?'(black screen)':s.logo?'(logo)':s.clear?'(cleared)':(s.text||'Nothing live');
+  $('meta').textContent=s.count?`${s.title} \u2022 slide ${s.index+1} of ${s.count}`:'';
+  ['logo','black','clear'].forEach(k=>$(k).classList.toggle('on',!!s[k]));
+  $('refToggle').classList.toggle('on',!!s.refOnly); $('refToggle').textContent=s.refOnly?'Show full verse':'Reference only';
+  $('voice').classList.toggle('on',!!s.listening); $('voice').textContent=s.listening?'Voice: listening':'Voice: off';
+  $('slides').replaceChildren(...(s.slides||[]).map((l,i)=>{const b=document.createElement('button');b.textContent=l||('#'+(i+1));if(i===s.index)b.className='on';b.onclick=()=>cmd('slide',i);return b;}));
+  $('sched').replaceChildren(...(s.schedule||[]).map(x=>{const li=document.createElement('li');li.textContent=x.title;if(x.title===s.title)li.className='sel';li.onclick=()=>cmd('item',x.i);return li;}));
+}
+function connect(){const es=new EventSource('/events?t='+encodeURIComponent(t));
+  es.onmessage=e=>{$('off').style.display='none';const m=JSON.parse(e.data);if(m.status)draw(m.status)};
+  es.onerror=()=>{$('off').style.display='block';es.close();setTimeout(connect,2000)};}
+connect();
+</script></body></html>

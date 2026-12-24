@@ -1,0 +1,967 @@
+'use strict';
+/* VerseFlow control window: schedule, preview, live output, resources, voice control. */
+const { Stage, EFFECT_LABELS, fileUrl } = VFStage;
+const { Bible, formatRef, parseRef } = VF.bible;
+const { BOOKS } = VF.books;
+const Sp = VF.spoken, Mt = VF.matcher, Sum = VF.summarize;
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') e.className = v; else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, ''); else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  kids.flat(2).forEach(c => { if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c))); });
+  return e;
+}
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+const patchOf = (p, v) => p.split('.').reverse().reduce((acc, k) => ({ [k]: acc }), v);
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const HALLUCINATION = /^(\[.*\]|\(.*\)|thank(s| you)( so much)?( for (watching|listening))?\.?|you\.?|bye\.?|\.+|(\u266a|music)\.?)$/i;
+
+/* ---------------------------------------------------------------- state */
+const S = {
+  settings: null, songs: [], announcements: [], media: [], schedule: [], bibleList: [], bibles: {},
+  preview: { item: null, slides: [] }, thumbs: [], liveThumbs: [], schedSel: -1, schedSet: new Set(), schedAnchor: -1,
+  live: { slides: [], index: -1, item: null, itemId: null, title: '', logo: false, black: false, clear: false, resolved: null },
+  sel: { song: null, ann: null, media: null }, tab: 'songs',
+  follower: null, vtext: '', listening: false, lastFire: { key: '', at: 0 }, indexes: {}, sc: null
+};
+const ctx = { get settings() { return S.settings; }, get songs() { return S.songs; }, get announcements() { return S.announcements; }, bible: id => S.bibles[id] || null };
+const lib = (kind, def) => vf.invoke('lib:get', kind, def);
+const save = kind => vf.invoke('lib:save', kind, { songs: S.songs, announcements: S.announcements, media: S.media, schedule: S.schedule }[kind]);
+
+async function saveSettings(patch) { S.settings = await vf.invoke('settings:set', patch); return S.settings; }
+async function loadBible(id) {
+  if (S.bibles[id]) return S.bibles[id];
+  S.bibles[id] = new Bible(await vf.invoke('bibles:load', id));
+  return S.bibles[id];
+}
+const curVersion = () => S.settings.scripture.version;
+
+/* ---------------------------------------------------------------- small UI helpers */
+function toast(msg, kind = '', ms = 4200) {
+  const t = h('div', { class: 'toast ' + kind, text: msg }); $('#toasts').append(t); setTimeout(() => t.remove(), ms);
+}
+const setStatus = m => { $('#statusMsg').textContent = m; };
+let modalOnClose = null;
+function openModal(title, body, wide) {
+  $('#modalTitle').textContent = title; const b = $('#modalBody'); b.replaceChildren(body);
+  $('.sheet').classList.toggle('wide', !!wide); $('#modal').hidden = false;
+  const f = $('input, textarea, select, button', b); if (f) f.focus();
+}
+function closeModal() { $('#modal').hidden = true; $('#modalBody').replaceChildren(); if (modalOnClose) { const f = modalOnClose; modalOnClose = null; f(); } }
+
+/* ---------------------------------------------------------------- items */
+const songItem = s => ({ id: uid(), type: 'song', title: s.title, songId: s.id });
+const annItem = a => ({ id: uid(), type: 'announcement', title: a.title || 'Announcement', annId: a.id });
+const mediaItem = m => ({ id: uid(), type: 'media', title: m.name, media: { path: m.path, type: m.type, name: m.name } });
+const timerItem = (minutes, label) => ({ id: uid(), type: 'countdown', title: `Countdown ${minutes} min` + (label ? ' \u2013 ' + label : ''), minutes, label });
+const scriptItem = (ref, version) => ({ id: uid(), type: 'scripture', title: formatRef(ref, version), ref, version });
+const TYPE_BADGE = { song: '\u266a', scripture: 'B', announcement: '!', media: '\u25a3', countdown: '\u23f1' };
+
+/* ---------------------------------------------------------------- schedule */
+const settingsEntry = tab => ({ label: 'More Settings\u2026', action: () => openSettings(tab) });
+function copyText(t) {
+  const done = () => toast('Copied.', 'ok', 1500);
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done).catch(() => legacyCopy(t, done)); else legacyCopy(t, done);
+}
+function legacyCopy(t, done) { const ta = h('textarea', { style: 'position:fixed;left:-999px' }); ta.value = t; document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove(); done(); }
+function editItemSource(it) {
+  if (it.type === 'song') { const s = S.songs.find(x => x.id === it.songId); if (s) editSong(s); }
+  else if (it.type === 'announcement') { const a = S.announcements.find(x => x.id === it.annId); if (a) editAnn(a); }
+}
+function updateScheduleItems() { rebuildAfterSettings(); renderSchedule(); toast('Schedule items updated from the library.', 'ok'); }
+function scheduleMenu(i) {
+  if (i >= 0 && !S.schedSet.has(i)) { setSchedSel(i, {}); renderSchedule(); }
+  const sel = selIdx(), n = sel.length, one = n === 1 ? S.schedule[sel[0]] : null, items = [];
+  if (n) {
+    const at = i >= 0 ? i : sel[0];
+    items.push(
+      { label: 'Go Live', shortcut: 'Double-click', action: () => { selectSchedule(at); goLive(S.preview.slides, S.preview.item, 0); } },
+      { label: 'Edit\u2026', disabled: !one || !(one.type === 'song' || one.type === 'announcement'), action: () => editItemSource(one) },
+      { label: 'Edit Note\u2026', shortcut: 'F2', disabled: !one, action: () => editNote(sel[0]) },
+      { label: 'Change Background\u2026', disabled: !one || one.type === 'media' || one.type === 'countdown', action: () => { selectSchedule(sel[0]); chooseBackground(); } },
+      'sep',
+      { label: 'Move Up', disabled: sel[0] === 0, action: () => moveSelected(-1) },
+      { label: 'Move Down', disabled: sel[n - 1] === S.schedule.length - 1, action: () => moveSelected(1) },
+      { label: n > 1 ? `Remove ${n} Items from Schedule` : 'Remove from Schedule', shortcut: 'Del', action: removeSchedule }, 'sep');
+  }
+  items.push(
+    { label: 'Update Items in Schedule', action: updateScheduleItems },
+    { label: 'Clear Schedule', disabled: !S.schedule.length, action: () => { if (confirm('Remove every item from the schedule?')) { S.schedule = []; clearSchedSel(); persistSchedule(); renderSchedule(); showPreview(null); pushRemote(); } } },
+    'sep', { label: 'Open Schedule\u2026', action: () => $('#mOpen').click() }, { label: 'Save Schedule\u2026', action: () => $('#mSave').click() }, 'sep', settingsEntry('general'));
+  return items;
+}
+function renderSchedule() {
+  const ul = $('#schedList'); ul.replaceChildren();
+  $('#schedEmpty').hidden = S.schedule.length > 0;
+  S.schedule.forEach((it, i) => {
+    const picked = S.schedSet.has(i);
+    const note = h('span', { class: 'note' + (it.notes ? '' : ' empty'), text: it.notes || 'notes', title: 'Double-click (or press F2) to add or change the note' });
+    note.ondblclick = e => { e.stopPropagation(); editNote(i); };
+    const li = h('li', { tabindex: 0, draggable: true, 'data-i': i, class: picked ? 'sel' : '', 'aria-selected': String(picked) },
+      h('span', { class: 'ty ' + it.type, text: TYPE_BADGE[it.type] || '?' }),
+      h('span', { class: 'tn' }, h('span', { class: 't', text: it.title }), note),
+      it.id === S.live.itemId ? h('span', { class: 'live-dot', title: 'Live' }) : null);
+    li.onclick = e => { setSchedSel(i, e); renderSchedule(); showPreview(it); focusSched(i); };
+    li.ondblclick = () => { selectSchedule(i); goLive(S.preview.slides, S.preview.item, 0); };
+    li.onkeydown = e => {
+      if (e.target !== li) return;
+      const k = e.key;
+      if (k === 'Enter') { e.preventDefault(); li.ondblclick(); }
+      else if (k === 'Delete') { e.preventDefault(); removeSchedule(); }
+      else if (k === 'F2') { e.preventDefault(); editNote(i); }
+      else if (k === 'ArrowDown' || k === 'ArrowUp') {
+        e.preventDefault(); const j = i + (k === 'ArrowDown' ? 1 : -1);
+        if (j >= 0 && j < S.schedule.length) { setSchedSel(j, { shiftKey: e.shiftKey }); renderSchedule(); showPreview(S.schedule[j]); focusSched(j); }
+      }
+      else if ((e.ctrlKey || e.metaKey) && (k === 'a' || k === 'A')) { e.preventDefault(); S.schedSet = new Set(S.schedule.map((_, x) => x)); renderSchedule(); }
+      else return;
+      e.stopPropagation();
+    };
+    li.ondragstart = e => {
+      if (!S.schedSet.has(i)) setSchedSel(i, {});
+      e.dataTransfer.setData('text/plain', 'schedule'); e.dataTransfer.effectAllowed = 'move';
+      $$('#schedList li').forEach(x => x.classList.toggle('drag', S.schedSet.has(+x.dataset.i)));
+    };
+    li.ondragend = () => { $$('#schedList li').forEach(x => x.classList.remove('drag')); renderSchedule(); };
+    li.ondragover = e => { e.preventDefault(); li.classList.add('over'); };
+    li.ondragleave = () => li.classList.remove('over');
+    li.ondrop = e => { e.preventDefault(); li.classList.remove('over'); if (e.dataTransfer.getData('text/plain') === 'schedule') moveGroup(selIdx(), i); };
+    ContextMenu.on(li, () => scheduleMenu(i));
+    ul.append(li);
+  });
+}
+const focusSched = i => { const li = $$('#schedList li')[i]; if (li) li.focus(); };
+const persistSchedule = debounce(() => save('schedule'), 300);
+function addToSchedule(item, select = true) {
+  S.schedule.push(item); persistSchedule(); setSchedSel(S.schedule.length - 1, {}); renderSchedule();
+  if (select) showPreview(item); $('#schedList').lastElementChild && $('#schedList').lastElementChild.scrollIntoView({ block: 'nearest' });
+}
+function selectSchedule(i) { setSchedSel(i, {}); renderSchedule(); showPreview(S.schedule[i]); }
+
+/* selection: S.schedSet holds the selected rows, S.schedSel the focused row, S.schedAnchor where a Shift-click range starts */
+function selIdx() {
+  const a = [...S.schedSet].filter(i => i >= 0 && i < S.schedule.length).sort((x, y) => x - y);
+  return a.length ? a : (S.schedSel >= 0 && S.schedSel < S.schedule.length ? [S.schedSel] : []);
+}
+/** plain click selects one row; Ctrl/Cmd-click adds or removes a row; Shift-click selects the range from the anchor */
+function setSchedSel(i, e = {}) {
+  if (e.shiftKey && S.schedAnchor >= 0) {
+    const a = Math.min(S.schedAnchor, i), b = Math.max(S.schedAnchor, i);
+    S.schedSet = new Set(); for (let k = a; k <= b; k++) S.schedSet.add(k);
+  } else if (e.ctrlKey || e.metaKey) {
+    if (S.schedSet.has(i) && S.schedSet.size > 1) S.schedSet.delete(i); else S.schedSet.add(i);
+    S.schedAnchor = i;
+  } else { S.schedSet = new Set([i]); S.schedAnchor = i; }
+  S.schedSel = i;
+}
+function clearSchedSel() { clearSchedSel(); S.schedSet = new Set(); S.schedAnchor = -1; }
+/** after a reorder: keep the selected items selected and the focused item focused */
+function commitOrder(items, picked) {
+  const focus = S.schedule[S.schedSel];
+  S.schedule = items;
+  S.schedSet = new Set(items.flatMap((it, i) => (picked.has(it) ? [i] : [])));
+  S.schedSel = focus ? items.indexOf(focus) : -1; S.schedAnchor = S.schedSel;
+  persistSchedule(); renderSchedule(); pushRemote();
+}
+/** Move Up / Move Down for every selected row; a block of selected rows moves together */
+function moveSelected(d) {
+  const sel = new Set(selIdx()); if (!sel.size) return;
+  const arr = S.schedule.map((it, i) => ({ it, on: sel.has(i) }));
+  if (d < 0) { for (let i = 1; i < arr.length; i++) { if (arr[i].on && !arr[i - 1].on) [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]]; } }
+  else { for (let i = arr.length - 2; i >= 0; i--) { if (arr[i].on && !arr[i + 1].on) [arr[i], arr[i + 1]] = [arr[i + 1], arr[i]]; } }
+  const items = arr.map(x => x.it);
+  if (items.every((it, i) => it === S.schedule[i])) return;          // already at the top or the bottom
+  commitOrder(items, new Set(arr.filter(x => x.on).map(x => x.it)));
+}
+/** drag and drop: the selected rows move together, dropped in front of row `to` */
+function moveGroup(idxs, to) {
+  const sel = new Set(idxs);
+  if (!sel.size || sel.has(to) || to < 0 || to >= S.schedule.length) return;
+  const moving = S.schedule.filter((_, i) => sel.has(i)), rest = S.schedule.filter((_, i) => !sel.has(i));
+  const at = S.schedule.slice(0, to).filter((_, i) => !sel.has(i)).length;
+  commitOrder([...rest.slice(0, at), ...moving, ...rest.slice(at)], new Set(moving));
+}
+/** Remove for every selected row */
+function removeSchedule() {
+  const sel = new Set(selIdx()); if (!sel.size) return;
+  S.schedule = S.schedule.filter((_, i) => !sel.has(i));
+  const first = Math.min(...sel), at = S.schedule.length ? Math.min(first, S.schedule.length - 1) : -1;
+  S.schedSel = at; S.schedSet = new Set(at >= 0 ? [at] : []); S.schedAnchor = at;
+  persistSchedule(); renderSchedule(); showPreview(at >= 0 ? S.schedule[at] : null); pushRemote();
+}
+/** add or change the short note under a schedule row (double-click, F2 or the menu) */
+function editNote(i) {
+  const it = S.schedule[i], li = $$('#schedList li')[i]; if (!it || !li) return;
+  const span = $('.note', li);
+  const inp = h('input', { type: 'text', class: 'noteIn', value: it.notes || '', placeholder: 'Extra details, e.g. the verse or the key', 'aria-label': 'Note for ' + it.title });
+  li.draggable = false;
+  let done = false;
+  const finish = keep => {
+    if (done) return; done = true;
+    if (keep) { const v = inp.value.trim(); if (v) it.notes = v; else delete it.notes; persistSchedule(); }
+    renderSchedule();
+  };
+  inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); finish(false); } };
+  inp.onblur = () => finish(true);
+  inp.onclick = inp.ondblclick = inp.onmousedown = e => e.stopPropagation();
+  span.replaceWith(inp); inp.focus(); inp.select();
+}
+
+/** double-click on a library item: show it and send it live (optionally also adding it to the schedule) */
+function activate(item) {
+  if (S.settings.ui.dblClick === 'schedule+live') addToSchedule(item, true); else showPreview(item);
+  goLive(S.preview.slides, S.preview.item, 0);
+}
+
+/* ---------------------------------------------------------------- preview */
+const VIEWS = [['ledger', 'Ledger view'], ['large', 'Large icons'], ['medium', 'Medium icons'], ['small', 'Small icons']];
+const PRESET_SIZE = { large: 340, medium: 230, small: 150 };
+const viewLabel = v => (VIEWS.find(x => x[0] === v) || VIEWS[0])[1];
+/** the icon preset nearest to a slider size, so the View menu agrees with the slider */
+const presetFor = size => (size >= 290 ? 'large' : size >= 190 ? 'medium' : 'small');
+const gridCols = grid => (S.settings.ui.previewView === 'ledger' ? 1 : Math.max(1, Math.floor(grid.clientWidth / ((S.settings.ui.thumbSize || 230) + 10))));
+function showPreview(item) {
+  S.preview = { item, slides: item ? VFSlides.buildItem(item, ctx) : [] }; S.previewSel = 0;
+  renderPreview();
+}
+function selectSlide(i, focus) {
+  S.previewSel = i;
+  $$('#prevGrid > *').forEach((el, k) => el.classList.toggle('sel', k === i));
+  const el = $$('#prevGrid > *')[i]; if (el) { el.scrollIntoView({ block: 'nearest' }); if (focus) el.focus(); }
+}
+/** the View menu: one setting for the Preview and Live slide lists, so the two always match */
+const viewItems = () => VIEWS.map(([k, l]) => ({ label: l, checked: S.settings.ui.previewView === k, action: () => setSlideView(k, PRESET_SIZE[k]) }));
+function viewMenuAt(btn) { const r = btn.getBoundingClientRect(); ContextMenu.show(r.left, r.bottom + 4, viewItems()); }
+async function setSlideView(v, size) {
+  const ui = { previewView: v }; if (size) ui.thumbSize = size;
+  await saveSettings({ ui }); syncViewControls(); renderPreview(); renderLive();
+}
+function syncViewControls() {
+  const v = S.settings.ui.previewView, size = S.settings.ui.thumbSize || 230;
+  ['#btnPrevView', '#btnLiveView'].forEach(id => { $(id).textContent = 'View: ' + viewLabel(v) + ' \u25be'; });
+  ['#thumbPrev', '#thumbLive'].forEach(id => { const r = $(id); r.value = size; r.hidden = v === 'ledger'; });
+}
+/** dragging the size slider resizes the icons at once; the choice is saved when you let go */
+function wireSizeSlider(id) {
+  const r = $(id);
+  r.oninput = () => {
+    const size = +r.value; S.settings.ui.thumbSize = size;
+    $$('#prevGrid, #liveGrid').forEach(g => g.style.setProperty('--thumb-min', size + 'px'));
+    $$('#thumbPrev, #thumbLive').forEach(x => { x.value = size; });
+  };
+  r.onchange = () => setSlideView(presetFor(+r.value), +r.value);
+}
+function slideMenu(i) {
+  const it = S.preview.item, s = S.preview.slides[i];
+  return [
+    { label: 'Go Live', shortcut: 'Double-click', action: () => goLive(S.preview.slides, S.preview.item, i) },
+    { label: 'Edit\u2026', disabled: !it || !(it.type === 'song' || it.type === 'announcement'), action: () => editItemSource(it) },
+    { label: 'Change Background\u2026', disabled: !it || it.type === 'media' || it.type === 'countdown', action: chooseBackground },
+    { label: 'Copy Slide Text', disabled: !s || !s.text, action: () => copyText((s.verseNum ? s.verseNum + ' ' : '') + s.text) },
+    'sep', { label: 'View', items: viewItems() },
+    { label: 'Update Items in Schedule', action: updateScheduleItems }, 'sep', settingsEntry('scripture')
+  ];
+}
+function liveTileMenu(i) {
+  const s = S.live.slides[i];
+  return [
+    { label: 'Go Live', shortcut: 'Double-click', action: () => gotoSlide(i) },
+    { label: 'Next Slide', shortcut: 'Space', action: () => step(1) },
+    { label: 'Copy Slide Text', disabled: !s || !s.text, action: () => copyText((s.verseNum ? s.verseNum + ' ' : '') + s.text) },
+    'sep', { label: 'View', items: viewItems() }, 'sep', settingsEntry('general')
+  ];
+}
+/**
+ * draws the slides of one item into a Preview or Live grid: ledger rows, or icon tiles.
+ * Icon tiles are drawn only when they scroll into view, so an item with many slides stays quick.
+ */
+function fillSlideGrid(grid, slides, stages, { onPick, onGo, menuFor }) {
+  const ledger = S.settings.ui.previewView === 'ledger';
+  grid.className = 'slidegrid ' + (ledger ? 'ledger' : 'icons');
+  grid.style.setProperty('--thumb-min', (S.settings.ui.thumbSize || 230) + 'px');
+  if (grid._io) grid._io.disconnect();
+  const io = ledger ? null : new IntersectionObserver(entries => {
+    entries.forEach(en => {
+      if (!en.isIntersecting) return;
+      const tile = en.target; io.unobserve(tile);
+      const st = new Stage(tile._tv, { still: true, muted: true });
+      st.render({ slide: VFSlides.resolve(tile._slide, ctx), transition: { effect: 'cut', duration: 0 } }, false);
+      stages.push(st);
+    });
+  }, { root: grid, rootMargin: '300px 0px' });
+  grid._io = io;
+  grid.replaceChildren();
+  slides.forEach((s, i) => {
+    const warn = s.overflow ? h('span', { class: 'warn w', title: 'Text is smaller than the minimum font size', text: '!' })
+      : s.midClause ? h('span', { class: 'warn w', title: 'No comma, full stop, colon or semicolon was available here, so this break is between words', text: '\u2026' }) : null;
+    let row;
+    if (ledger) {
+      row = h('div', { class: 'lrow', tabindex: 0, role: 'button', 'aria-label': 'Slide ' + (i + 1) + ' ' + (s.label || '') },
+        h('div', { class: 'n', text: i + 1 }),
+        h('div', {}, h('div', { class: 'lh', style: 'background:' + VFSlides.labelColor(s) }, h('span', { text: s.label || 'Slide ' + (i + 1) }), warn),
+          h('div', { class: 'lt', text: (s.verseNum ? s.verseNum + ' ' : '') + (s.text || '') })));
+    } else {
+      const tv = h('div', { class: 'tv' });
+      row = h('div', { class: 'thumb', tabindex: 0, role: 'button', 'aria-label': 'Slide ' + (i + 1) + ' ' + (s.label || '') },
+        tv, h('div', { class: 'cap' }, h('b', { text: s.label || 'Slide ' + (i + 1) }), warn || h('span', { text: String(i + 1) })));
+      row._tv = tv; row._slide = s; io.observe(row);
+    }
+    row.onclick = () => onPick(i);
+    row.ondblclick = () => onGo(i);
+    ContextMenu.on(row, () => { onPick(i); return menuFor(i); });
+    grid.append(row);
+  });
+}
+function renderPreview() {
+  S.thumbs.forEach(t => t.destroy()); S.thumbs = [];
+  const { item, slides } = S.preview;
+  $('#prevTitle').textContent = item ? item.title : '';
+  $('#prevEmpty').hidden = !!item && slides.length > 0;
+  $('#btnBg').hidden = !item || item.type === 'media'; $('#btnGoLive').hidden = !slides.length;
+  fillSlideGrid($('#prevGrid'), slides, S.thumbs, {
+    onPick: i => selectSlide(i),
+    onGo: i => goLive(S.preview.slides, S.preview.item, i),
+    menuFor: i => slideMenu(i)
+  });
+  selectSlide(Math.min(S.previewSel, Math.max(0, slides.length - 1)));
+  markLiveThumb();
+}
+/** the Live panel's slide list: same views as the Preview panel, marking the slide that is live */
+function renderLive() {
+  S.liveThumbs.forEach(t => t.destroy()); S.liveThumbs = [];
+  const L = S.live;
+  $('#liveTitle').textContent = L.item ? L.title : '';
+  $('#liveEmpty').hidden = L.slides.length > 0;
+  fillSlideGrid($('#liveGrid'), L.slides, S.liveThumbs, {
+    onPick: () => {},
+    onGo: i => gotoSlide(i),
+    menuFor: i => liveTileMenu(i)
+  });
+  markLiveThumb();
+}
+function markLiveThumb() {
+  const L = S.live;
+  $$('#prevGrid > *').forEach((t, i) => t.classList.toggle('live', !!S.preview.item && S.preview.item.id === L.itemId && i === L.index && !L.black));
+  $$('#liveGrid > *').forEach((t, i) => t.classList.toggle('live', i === L.index && !L.black && !L.logo && !L.clear));
+}
+
+/* ---------------------------------------------------------------- live output */
+function makeState() {
+  const L = S.live, T = S.settings.transition, flag = L.black ? 'black' : L.logo ? 'logo' : L.clear ? 'clear' : null;
+  return {
+    black: L.black, logo: L.logo, clear: L.clear, slide: L.resolved, logoPath: S.settings.logoPath || '', logoMedia: S.settings.logoMedia || null, logoBg: '#000',
+    transition: { effect: (flag && T[flag]) || T.effect, duration: T.duration }
+  };
+}
+function goLive(slides, item, index) {
+  if (!slides || !slides.length) return;
+  const L = S.live;
+  Object.assign(L, { slides, item, itemId: item ? item.id : null, title: item ? item.title : '', index, black: false, logo: false, clear: false });
+  renderLive(); pushLive(true); resetFollower();
+}
+function pushLive(animate = true) {
+  const L = S.live, cur = L.slides[L.index];
+  L.resolved = cur ? VFSlides.resolve(cur, ctx) : null;
+  S.monitor.render(makeState(), animate);
+  vf.send('output:state', makeState());
+  $('#monitor').classList.toggle('on', !!cur && !L.black && !L.clear && !L.logo);
+  $('#liveInfo').textContent = L.black ? 'Black' : L.logo ? 'Logo' : L.clear ? 'Cleared' : cur ? `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}` : 'Nothing live';
+  ['Logo', 'Black', 'Clear'].forEach(n => $('#btn' + n).setAttribute('aria-pressed', String(!!L[n.toLowerCase()])));
+  markLiveThumb(); renderSchedule(); pushRemote();
+}
+function step(d) {
+  const L = S.live; if (!L.slides.length) return;
+  if (L.black || L.logo || L.clear) { L.black = L.logo = L.clear = false; pushLive(); return; }
+  const i = L.index + d;
+  if (i < 0 || i >= L.slides.length) { setStatus(d > 0 ? 'End of this item \u2013 select the next item in the schedule.' : 'Start of this item.'); return; }
+  L.index = i; pushLive(); if (S.follower) S.follower.setIndex(i);
+}
+function gotoSlide(i) { const L = S.live; if (i >= 0 && i < L.slides.length) { L.index = i; L.black = L.logo = L.clear = false; pushLive(); if (S.follower) S.follower.setIndex(i); } }
+function toggleFlag(name) {
+  const L = S.live, was = L[name];
+  L.black = L.logo = L.clear = false; L[name] = !was; pushLive(); 
+}
+async function setRefOnly(on) {
+  await saveSettings({ scripture: { refOnly: !!on } });
+  $$('#refToggle button').forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!on));
+  $$('.refseg button').forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!on));
+  renderPreview(); if (S.live.slides.length) pushLive(true);
+  setStatus(on ? 'Showing the scripture reference only.' : 'Showing the full verse.');
+}
+function pushRemote() {
+  const L = S.live;
+  vf.send('remote:status', {
+    title: L.title, index: L.index, count: L.slides.length, text: (L.resolved && L.resolved.text) || '', ref: (L.resolved && L.resolved.ref) || '',
+    black: L.black, logo: L.logo, clear: L.clear, refOnly: !!S.settings.scripture.refOnly, version: curVersion(), listening: S.listening,
+    schedule: S.schedule.map((it, i) => ({ i, title: it.title, type: it.type })), slides: L.slides.map(s => s.label || '')
+  });
+}
+
+/* ---------------------------------------------------------------- output screen selector */
+async function refreshDisplays() {
+  const list = await vf.invoke('displays:list'), sel = $('#selOutput'), cur = S.settings.outputDisplay;
+  sel.replaceChildren(h('option', { value: 'auto', text: 'Auto (projector if connected)' }), ...list.map(d => h('option', { value: String(d.id), text: d.label })), h('option', { value: 'window', text: 'Window (for testing)' }), h('option', { value: 'none', text: 'Off' }));
+  sel.value = cur; if (sel.value !== cur) sel.value = 'auto';
+}
+async function applyOutput(which) {
+  await saveSettings({ outputDisplay: which });
+  const ok = await vf.invoke('output:open', which);
+  if (which === 'auto' && !ok) setStatus('No projector detected. Choose a screen or "Window" in the Output list.');
+  else if (ok) setStatus('Output opened.');
+  vf.send('output:state', makeState());
+}
+
+/* ---------------------------------------------------------------- resources */
+function setTab(t) {
+  S.tab = t; $$('#resTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  ({ songs: renderSongs, scriptures: renderScriptures, media: renderMedia, announcements: renderAnnouncements, timers: renderTimers })[t]();
+}
+const refSeg = send => {
+  const seg = h('div', { class: 'seg refseg', title: 'Show the full verse or only its reference (F8). Double-click to send the selected verses live this way.' },
+    h('button', { 'data-ref': '0', text: 'Full verse', onclick: () => setRefOnly(false), ondblclick: () => send && send(false) }),
+    h('button', { 'data-ref': '1', text: 'Reference only', onclick: () => setRefOnly(true), ondblclick: () => send && send(true) }));
+  $$('button', seg).forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!S.settings.scripture.refOnly));
+  return seg;
+};
+
+/* ----- shared helpers for the resource lists */
+function setSort(kind, key) { saveSettings({ ui: { sort: { [kind]: key } } }).then(() => setTab(S.tab)); }
+const sortMenu = (kind, opts) => ({ label: 'Sort by', items: opts.map(([k, l]) => ({ label: l, checked: S.settings.ui.sort[kind] === k, action: () => setSort(kind, k) })) });
+const byKey = k => (a, b) => String(a[k] || '').localeCompare(String(b[k] || ''), undefined, { sensitivity: 'base', numeric: true });
+
+/* ----- songs */
+const keyCache = new WeakMap();
+const songKey = s => { let k = keyCache.get(s); if (!k) keyCache.set(s, k = (s.title + ' ' + s.author + ' ' + s.lyrics).toLowerCase()); return k; };
+function onSongSaved(song, isNew) {
+  if (isNew) S.songs.push(song); keyCache.delete(song); delete S.indexes.songs;
+  save('songs'); S.sel.song = song; rebuildAfterSettings();
+  if (S.tab === 'songs') renderSongs(); toast('Song saved.', 'ok');
+}
+const editSong = song => openSongEditor(song, onSongSaved);
+function duplicateSong(s) {
+  const c = JSON.parse(JSON.stringify(s)); c.id = uid(); c.title = s.title + ' (copy)'; c.source = 'user';
+  S.songs.push(c); save('songs'); S.sel.song = c; renderSongs();
+}
+function deleteSong(s) {
+  if (!s || !confirm(`Delete "${s.title}" from the song library?`)) return;
+  S.songs = S.songs.filter(x => x !== s); S.sel.song = null; delete S.indexes.songs; save('songs'); renderSongs();
+}
+function songMenu(s) {
+  const items = [];
+  if (s) items.push({ label: 'Go Live', shortcut: 'Double-click', action: () => activate(songItem(s)) }, { label: 'Add to Schedule', action: () => addToSchedule(songItem(s)) }, 'sep',
+    { label: 'Edit Song\u2026', action: () => editSong(s) }, { label: 'Duplicate Song', action: () => duplicateSong(s) });
+  items.push({ label: 'New Song\u2026', action: () => editSong(null) });
+  if (s) items.push({ label: 'Delete', action: () => deleteSong(s) });
+  items.push('sep', { label: 'Update Items in Schedule', action: updateScheduleItems }, sortMenu('songs', [['title', 'Title'], ['author', 'Author'], ['copyright', 'Copyright']]), { label: 'Refresh', action: () => setTab('songs') }, 'sep', settingsEntry('general'));
+  return items;
+}
+function renderSongs() {
+  const q = h('input', { type: 'search', placeholder: 'Search title, author or lyrics\u2026', 'aria-label': 'Search songs' }), count = h('span', { class: 'hint' }), tbody = h('tbody');
+  const list = h('div', { class: 'list' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Title' }), h('th', { text: 'Author' }), h('th', { text: 'Copyright' }))), tbody));
+  const bar = h('div', { class: 'rbar' }, q,
+    h('button', { text: 'New song', onclick: () => editSong(null) }), h('button', { text: 'Edit', onclick: () => S.sel.song && editSong(S.sel.song) }),
+    h('button', { text: 'Delete', onclick: () => deleteSong(S.sel.song) }), h('button', { class: 'primary', text: 'Add to schedule', onclick: () => S.sel.song && addToSchedule(songItem(S.sel.song)) }), count);
+  $('#resBody').replaceChildren(bar, list);
+  ContextMenu.on(list, () => songMenu(null));
+  const fill = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const all = S.songs.filter(s => words.every(w => songKey(s).includes(w))).sort(byKey(S.settings.ui.sort.songs));
+    tbody.replaceChildren(...all.slice(0, 400).map(s => {
+      const tr = h('tr', { class: S.sel.song === s ? 'sel' : '' }, h('td', { text: s.title }), h('td', { text: s.author }), h('td', { text: s.copyright }));
+      const pick = () => { S.sel.song = s; $$('tr.sel', tbody).forEach(r => r.classList.remove('sel')); tr.classList.add('sel'); showPreview(songItem(s)); };
+      tr.onclick = pick; tr.ondblclick = () => activate(songItem(s));
+      ContextMenu.on(tr, () => { pick(); return songMenu(s); });
+      return tr;
+    }));
+    count.textContent = `${all.length} song${all.length === 1 ? '' : 's'}` + (all.length > 400 ? ' \u2013 type to narrow the list' : '');
+  };
+  q.oninput = debounce(fill, 120); fill();
+}
+
+/* ----- scriptures */
+async function renderScriptures() {
+  const bible = await loadBible(curVersion());
+  if (!S.sc) S.sc = { book: 42, chapter: 3, vStart: 16, vEnd: null };
+  const sc = S.sc;
+  const verList = h('div', { class: 'verpane', role: 'listbox', 'aria-label': 'Bible versions' });
+  const drawVersions = () => verList.replaceChildren(...S.bibleList.map(b => {
+    const on = b.id === curVersion();
+    return h('div', { class: 'ver' + (on ? ' sel' : ''), tabindex: 0, role: 'option', 'aria-selected': String(on), title: b.name,
+      onclick: () => { if (!on) changeVersion(b.id); }, onkeydown: e => { if (e.key === 'Enter' && !on) changeVersion(b.id); } },
+      h('b', { text: b.id }), h('small', { text: b.name }));
+  }));
+  drawVersions();
+  const input = h('input', { type: 'text', placeholder: 'Reference (Jn 3:16-18) or words to find\u2026', 'aria-label': 'Scripture reference or search words' });
+  const bsel = h('select', { 'aria-label': 'Book', onchange: e => { sc.book = +e.target.value; sc.chapter = 1; sc.vStart = sc.vEnd = null; drawChapter(); } }, ...BOOKS.map(b => h('option', { value: b.id, text: b.name })));
+  const csel = h('select', { 'aria-label': 'Chapter', onchange: e => { sc.chapter = +e.target.value; sc.vStart = sc.vEnd = null; drawVerses(); } });
+  const vlist = h('div', { class: 'list vlist' }), side = h('div', { class: 'pane2' });
+  const curRef = () => ({ book: sc.book, chapter: sc.chapter, vStart: sc.vStart, vEnd: sc.vEnd && sc.vEnd !== sc.vStart ? sc.vEnd : null });
+  const selText = () => bible.passage(Object.assign(curRef(), { vStart: sc.vStart || 1 })).map(v => v.v + ' ' + v.text).join(' ');
+  const toggle = (key, label) => ({ label, checked: !!S.settings.scripture[key], action: async () => { await saveSettings({ scripture: { [key]: !S.settings.scripture[key] } }); rebuildAfterSettings(); } });
+  function verseMenu() {
+    const has = !!sc.vStart;
+    return [
+      { label: 'Go Live', shortcut: 'Double-click', disabled: !has, action: () => activate(scriptItem(curRef(), curVersion())) },
+      { label: 'Add to Schedule', disabled: !has, action: () => addToSchedule(scriptItem(curRef(), curVersion())) }, 'sep',
+      { label: 'Copy Verse Text', disabled: !has, action: () => copyText(selText()) }, { label: 'Copy Reference', disabled: !has, action: () => copyText(formatRef(curRef(), curVersion())) }, 'sep',
+      { label: 'Show Reference Only', shortcut: 'F8', checked: !!S.settings.scripture.refOnly, action: () => setRefOnly(!S.settings.scripture.refOnly) },
+      toggle('breakOnVerse', 'Break on New Verse'), toggle('verseNumbers', 'Show Verse Numbers'), toggle('showReference', 'Show Reference'),
+      { label: 'Bible Version', items: S.bibleList.map(b => ({ label: b.id + ' \u2013 ' + b.name, checked: b.id === curVersion(), action: () => changeVersion(b.id) })) },
+      'sep', { label: 'Refresh', action: () => renderScriptures() }, settingsEntry('scripture')
+    ];
+  }
+  const apply = () => {
+    $$('.v', vlist).forEach(r => { const n = +r.dataset.v; r.classList.toggle('sel', !!sc.vStart && n >= sc.vStart && n <= (sc.vEnd || sc.vStart)); });
+    if (sc.vStart) {
+      const it = scriptItem(curRef(), curVersion()); showPreview(it);
+      side.replaceChildren(h('b', { text: it.title }), h('span', { class: 'hint', text: S.preview.slides.length + ' slide(s)' + (S.settings.scripture.breakOnVerse !== false ? ', one per verse' : '') + '. Shift-click a verse to extend the selection; double-click to send it live.' }),
+        h('div', { class: 'row' }, h('button', { class: 'primary', text: 'Go live', onclick: () => activate(scriptItem(curRef(), curVersion())) }), h('button', { text: 'Add to schedule', onclick: () => addToSchedule(scriptItem(curRef(), curVersion())) })));
+    }
+  };
+  function drawVerses() {
+    const n = bible.verseCount(sc.book, sc.chapter);
+    vlist.replaceChildren(...Array.from({ length: n }, (_, i) => {
+      const v = i + 1, row = h('div', { class: 'v', 'data-v': v }, h('span', { class: 'n', text: v }), h('span', { text: bible.verse(sc.book, sc.chapter, v) }));
+      row.onclick = e => { if (e.shiftKey && sc.vStart) { if (v < sc.vStart) { sc.vEnd = sc.vStart; sc.vStart = v; } else sc.vEnd = v; } else { sc.vStart = v; sc.vEnd = null; } apply(); };
+      row.ondblclick = e => { if (!e.shiftKey) activate(scriptItem(curRef(), curVersion())); };
+      ContextMenu.on(row, () => { if (!sc.vStart || v < sc.vStart || v > (sc.vEnd || sc.vStart)) { sc.vStart = v; sc.vEnd = null; apply(); } return verseMenu(); });
+      return row;
+    }));
+    apply();
+    const sel = $('.v.sel', vlist); if (sel) sel.scrollIntoView({ block: 'center' });
+  }
+  function drawChapter() {
+    bsel.value = sc.book;
+    csel.replaceChildren(...Array.from({ length: bible.chapterCount(sc.book) }, (_, i) => h('option', { value: i + 1, text: 'Chapter ' + (i + 1) }))); csel.value = sc.chapter; drawVerses();
+  }
+  function go() {
+    const text = input.value.trim(); if (!text) return;
+    const r = parseRef(text);
+    if (r && bible.isValid(r)) { Object.assign(sc, { book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd }); drawChapter(); return; }
+    const words = text.toLowerCase().match(/[a-z0-9']+/g) || [], hits = [];
+    outer: for (let b = 0; b < 66; b++) for (let c = 1; c <= bible.chapterCount(b); c++) for (let v = 1; v <= bible.verseCount(b, c); v++) {
+      const t = bible.verse(b, c, v), tl = t.toLowerCase();
+      if (words.every(w => tl.includes(w))) { hits.push({ b, c, v, t }); if (hits.length >= 150) break outer; }
+    }
+    side.replaceChildren(h('b', { text: hits.length ? `${hits.length}${hits.length >= 150 ? '+' : ''} verses contain \u201c${text}\u201d` : `No verse contains \u201c${text}\u201d` }),
+      ...hits.map(x => h('div', { class: 'v', onclick: () => { Object.assign(sc, { book: x.b, chapter: x.c, vStart: x.v, vEnd: null }); drawChapter(); }, ondblclick: () => activate(scriptItem({ book: x.b, chapter: x.c, vStart: x.v, vEnd: null }, curVersion())) }, h('span', { class: 'n', text: BOOKS[x.b].name.replace(/^(\d) /, '$1') + ' ' + x.c + ':' + x.v, style: 'min-width:9em;text-align:left;white-space:nowrap' }), h('span', { text: x.t }))));
+  }
+  input.onkeydown = e => { if (e.key === 'Enter') go(); };
+  ContextMenu.on(vlist, () => verseMenu());
+  // double-click Full verse / Reference only: send the selected verses live in that mode
+  const sendRef = async ref => { if (!sc.vStart) { setStatus('Select a verse first, then double-click again.'); return; } await setRefOnly(ref); activate(scriptItem(curRef(), curVersion())); };
+  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, input, h('button', { text: 'Find', onclick: go }), bsel, csel, refSeg(sendRef)),
+    h('div', { class: 'rsplit' }, verList, Panes.inner('rsVer'), vlist, Panes.inner('rsLeft'), side));
+  drawChapter();
+}
+
+/* ----- media */
+let mediaFilter = 'all', mediaLimit = 200;
+const isVideoPath = p => /\.(mp4|m4v|mov|avi|wmv|mkv|mpg|mpeg|webm|flv)$/i.test(p);
+async function addMediaFiles() {
+  const files = await vf.invoke('dialog:files', 'Add pictures or videos', ['image', 'video']); if (!files.length) return;
+  for (const p of files) if (!S.media.some(m => m.path === p)) S.media.push({ path: p, name: p.split(/[\\/]/).pop(), type: isVideoPath(p) ? 'video' : 'image', source: 'user' });
+  S.media.sort(byKey('name')); save('media'); renderMedia();
+}
+const bgOf = m => ({ kind: m.type, value: m.path, fit: 'cover', motion: m.type === 'image' && S.settings.kenBurns ? 'kenburns' : null });
+async function copyToTheme(m, key) { await saveSettings({ themes: { [key]: { bg: bgOf(m) } } }); rebuildAfterSettings(); toast('Used as the ' + key + ' theme background.', 'ok'); }
+async function setLogoMedia(m) { await saveSettings({ logoMedia: m ? { kind: m.type, value: m.path } : null }); if (S.live.logo) pushLive(false); toast(m ? 'Logo background set.' : 'Logo background cleared.', 'ok'); }
+function mediaMenu(m) {
+  const items = [];
+  if (m) items.push({ label: 'Go Live', shortcut: 'Double-click', action: () => activate(mediaItem(m)) }, { label: 'Add to Schedule', action: () => addToSchedule(mediaItem(m)) }, 'sep',
+    { label: 'Use as Background of Selected Item', disabled: !S.preview.item || S.preview.item.type === 'media', action: () => { const it = S.preview.item; it.bg = bgOf(m); persistSchedule(); showPreview(it); } },
+    { label: 'Copy to Theme', items: [['song', 'Songs'], ['scripture', 'Scriptures'], ['announcement', 'Announcements']].map(([k, l]) => ({ label: l, action: () => copyToTheme(m, k) })) },
+    { label: 'Set As Logo Background', action: () => setLogoMedia(m) }, 'sep',
+    { label: 'Remove from Library', action: () => { if (confirm(`Remove "${m.name}" from the media library? The file itself is not deleted.`)) { S.media = S.media.filter(x => x !== m); S.sel.media = null; save('media'); renderMedia(); } } });
+  items.push({ label: 'Import New File\u2026', action: addMediaFiles }, { label: 'Update Items in Schedule', action: updateScheduleItems }, 'sep',
+    { label: 'View', items: [[110, 'Small thumbnails'], [150, 'Medium thumbnails'], [230, 'Large thumbnails']].map(([n, l]) => ({ label: l, checked: S.settings.ui.mediaSize === n, action: async () => { await saveSettings({ ui: { mediaSize: n } }); renderMedia(); } })) },
+    sortMenu('media', [['name', 'Name'], ['type', 'Type']]), { label: 'Refresh', action: renderMedia }, 'sep', settingsEntry('general'));
+  return items;
+}
+function renderMedia() {
+  const filt = h('div', { class: 'seg' }, ...[['all', 'All'], ['image', 'Pictures'], ['video', 'Videos']].map(([k, l]) => h('button', { text: l, class: mediaFilter === k ? 'on' : '', onclick: () => { mediaFilter = k; mediaLimit = 200; renderMedia(); } })));
+  const grid = h('div', { class: 'mgrid' }); grid.style.setProperty('--m-size', S.settings.ui.mediaSize + 'px');
+  const items = S.media.filter(m => m.type !== 'audio' && (mediaFilter === 'all' || m.type === mediaFilter)).sort(byKey(S.settings.ui.sort.media));
+  items.slice(0, mediaLimit).forEach(m => {
+    const im = h('div', { class: 'im' }, m.type === 'video' ? h('video', { src: fileUrl(m.path) + '#t=0.5', preload: 'metadata', muted: true }) : h('img', { src: fileUrl(m.path), loading: 'lazy', alt: '' }));
+    const cell = h('div', { class: 'mcell' + (S.sel.media === m ? ' sel' : ''), title: m.path }, im, h('div', { class: 'nm', text: m.name }));
+    const pick = () => { S.sel.media = m; $$('.mcell.sel', grid).forEach(c => c.classList.remove('sel')); cell.classList.add('sel'); showPreview(mediaItem(m)); };
+    cell.onclick = pick; cell.ondblclick = () => activate(mediaItem(m));
+    ContextMenu.on(cell, () => { pick(); return mediaMenu(m); });
+    grid.append(cell);
+  });
+  if (items.length > mediaLimit) grid.append(h('button', { text: `Show more (${items.length - mediaLimit} left)`, onclick: () => { mediaLimit += 200; renderMedia(); } }));
+  if (!items.length) grid.append(h('div', { class: 'empty', text: 'No pictures or videos yet. Import your EasyWorship profile in Settings, or right-click here and choose Import New File.' }));
+  ContextMenu.on(grid, () => mediaMenu(null));
+  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, filt, h('button', { text: 'Add files\u2026', onclick: addMediaFiles }),
+    h('button', { text: 'Re-scan profile', onclick: async () => { if (!S.settings.profilePath) { toast('Choose your EasyWorship profile in Settings first.', 'err'); return; } const r = await vf.invoke('profile:import', S.settings.profilePath, { media: true }); S.media = await lib('media', []); toast(`${r.media} media files found.`, 'ok'); renderMedia(); } }),
+    h('span', { class: 'hint', text: `${items.length} item(s)` })), grid);
+}
+
+/* ----- announcements (each announcement set holds several titled slides) */
+async function summarizeText(text) {
+  const { maxLines, measureLines } = annMeasure();
+  if (S.settings.ai.enabled && S.settings.ai.apiKey) {
+    try { const r = await vf.invoke('ai:summarize', text, maxLines); if (r && measureLines(r) <= maxLines) return { summary: r, changed: true, ai: true }; }
+    catch (e) { toast('AI summary unavailable \u2013 used the built-in summariser.', 'err'); }
+  }
+  return Sum.summarize(text, { maxLines, measureLines });
+}
+function onAnnSaved(a, isNew) {
+  if (isNew) S.announcements.push(a); S.sel.ann = a; save('announcements'); rebuildAfterSettings();
+  if (S.tab === 'announcements') renderAnnouncements(); toast('Announcements saved.', 'ok');
+}
+const editAnn = a => openAnnouncementEditor(a, onAnnSaved);
+function annMenu(a) {
+  const items = [];
+  if (a) items.push({ label: 'Go Live', shortcut: 'Double-click', action: () => activate(annItem(a)) }, { label: 'Add to Schedule', action: () => addToSchedule(annItem(a)) }, 'sep', { label: 'Edit Announcements\u2026', action: () => editAnn(a) },
+    { label: 'Duplicate', action: () => { const c = JSON.parse(JSON.stringify(a)); c.id = uid(); c.title += ' (copy)'; S.announcements.push(c); S.sel.ann = c; save('announcements'); renderAnnouncements(); } });
+  items.push({ label: 'New Announcements\u2026', action: () => editAnn(null) });
+  if (a) items.push({ label: 'Delete', action: () => { if (confirm('Delete "' + a.title + '"?')) { S.announcements = S.announcements.filter(x => x !== a); S.sel.ann = null; save('announcements'); renderAnnouncements(); } } });
+  items.push('sep', { label: 'Update Items in Schedule', action: updateScheduleItems }, { label: 'Refresh', action: renderAnnouncements }, 'sep', settingsEntry('ann'));
+  return items;
+}
+function renderAnnouncements() {
+  S.announcements.forEach(VFSlides.annData);
+  const list = h('div', { class: 'list' }), side = h('div', { class: 'pane2' });
+  const drawSide = () => {
+    const a = S.sel.ann;
+    if (!a) { side.replaceChildren(h('p', { class: 'hint', text: 'An announcement set holds several slides, one per announcement, each with its own title. Long text is shortened to ' + S.settings.announcements.maxLines + ' lines automatically.' })); return; }
+    side.replaceChildren(h('b', { text: a.title }), ...a.slides.map((c, i) => h('div', {}, h('span', { class: 'badge', text: i + 1 }), ' ', h('b', { text: c.title || '(no title)' }), c.useSummary && c.summary ? h('span', { class: 'badge', style: 'margin-left:6px', text: 'summarised' }) : null, h('div', { class: 'hint', text: (c.useSummary && c.summary ? c.summary : c.text).slice(0, 120) }))),
+      h('div', { class: 'row' }, h('button', { class: 'primary', text: 'Go live', onclick: () => activate(annItem(a)) }), h('button', { text: 'Edit\u2026', onclick: () => editAnn(a) }), h('button', { text: 'Add to schedule', onclick: () => addToSchedule(annItem(a)) })));
+  };
+  const drawList = () => list.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Announcements' }), h('th', { text: 'Slides' }))), h('tbody', {}, ...S.announcements.map(a => {
+    const tr = h('tr', { class: S.sel.ann === a ? 'sel' : '' }, h('td', { text: a.title || 'Announcements' }), h('td', { text: String(a.slides.length) }));
+    const pick = () => { S.sel.ann = a; $$('tr.sel', list).forEach(r => r.classList.remove('sel')); tr.classList.add('sel'); drawSide(); showPreview(annItem(a)); };
+    tr.onclick = pick; tr.ondblclick = () => activate(annItem(a)); ContextMenu.on(tr, () => { pick(); return annMenu(a); });
+    return tr;
+  }))));
+  ContextMenu.on(list, () => annMenu(null));
+  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, h('button', { class: 'primary', text: 'New announcements', onclick: () => editAnn(null) }), h('button', { text: 'Edit', onclick: () => S.sel.ann && editAnn(S.sel.ann) })),
+    h('div', { class: 'rsplit' }, list, Panes.inner(), side));
+  drawList(); drawSide();
+}
+
+/* ----- timers */
+function renderTimers() {
+  const min = h('input', { type: 'number', min: 1, max: 120, value: 5, style: 'width:6em', 'aria-label': 'Minutes' }), label = h('input', { type: 'text', placeholder: 'Caption, e.g. Service starts in', 'aria-label': 'Caption' });
+  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, 'Countdown', min, 'minutes', label,
+    h('button', { class: 'primary', text: 'Add to schedule', onclick: () => addToSchedule(timerItem(+min.value || 5, label.value)) }),
+    h('button', { text: 'Start now', onclick: () => { const it = timerItem(+min.value || 5, label.value); showPreview(it); goLive(S.preview.slides, it, 0); } })),
+    h('div', { class: 'empty', text: 'A countdown fills the screen with the time remaining. Use it before the service or between segments.' }));
+}
+
+/* ----- per-item background */
+function chooseBackground() {
+  const it = S.preview.item; if (!it) return;
+  const choices = h('div', { class: 'mgrid' }, h('div', { class: 'mcell', onclick: () => apply(null) }, h('div', { class: 'im', style: 'display:grid;place-items:center;color:#9aa3af', text: 'Theme default' }), h('div', { class: 'nm', text: 'Use the theme background' })),
+    ...S.media.filter(m => m.type !== 'audio').slice(0, 300).map(m => h('div', { class: 'mcell', title: m.name, onclick: () => apply({ kind: m.type, value: m.path, fit: 'cover', motion: m.type === 'image' && S.settings.kenBurns ? 'kenburns' : null }) },
+      h('div', { class: 'im' }, m.type === 'video' ? h('video', { src: fileUrl(m.path) + '#t=0.5', preload: 'metadata', muted: true }) : h('img', { src: fileUrl(m.path), loading: 'lazy', alt: '' })), h('div', { class: 'nm', text: m.name }))));
+  function apply(bg) { if (bg) it.bg = bg; else delete it.bg; persistSchedule(); closeModal(); showPreview(it); }
+  openModal('Background for \u201c' + it.title + '\u201d', choices, true);
+}
+
+/* ---------------------------------------------------------------- settings dialog */
+function rebuildAfterSettings() {
+  if (S.preview.item) showPreview(S.preview.item);
+  const L = S.live;
+  if (L.item) { L.slides = VFSlides.buildItem(L.item, ctx); if (L.slides.length) { L.index = Math.min(L.index, L.slides.length - 1); pushLive(false); resetFollower(); } renderLive(); }
+}
+async function openSettings(tab = 'general') {
+  const root = h('div'); root.append($('#tplSettings').content.cloneNode(true));
+  let T = 'song';
+  const fx = Object.entries(EFFECT_LABELS).map(([k, l]) => h('option', { value: k, text: l }));
+  $$('.fxsel', root).forEach(sel => sel.replaceChildren(...fx.map(o => o.cloneNode(true))));
+  $('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name })));
+  const outSel = $('#setOutput', root), displays = await vf.invoke('displays:list');
+  outSel.replaceChildren(h('option', { value: 'auto', text: 'Auto (projector if connected)' }), ...displays.map(d => h('option', { value: String(d.id), text: d.label })), h('option', { value: 'window', text: 'Window (for testing)' }), h('option', { value: 'none', text: 'Off' }));
+  outSel.value = S.settings.outputDisplay; outSel.onchange = () => { applyOutput(outSel.value); refreshDisplays(); };
+  VoiceInput.devices().then(list => { const m = $('#setMic', root); if (!m) return; m.replaceChildren(h('option', { value: '', text: 'Default' }), ...list.map(d => h('option', { value: d.id, text: d.label }))); m.value = S.settings.voice.device || ''; }).catch(() => {});
+  const populate = () => $$('[data-key]', root).forEach(inp => {
+    const v = getPath(S.settings, inp.dataset.key.replace('$T', T));
+    if (inp.type === 'checkbox') inp.checked = !!v; else inp.value = v == null ? '' : v;
+  });
+  populate();
+  $$('input[type=range]', root).forEach(r => {                                  // show the value next to each slider
+    const out = h('span', { class: 'rangeval', text: Math.round(r.value * 100) + '%' }); r.parentElement.firstChild.after(out);
+    r.addEventListener('input', () => { out.textContent = Math.round(r.value * 100) + '%'; });
+  });
+  const showTab = t => { $$('#setTabs button', root).forEach(b => b.classList.toggle('on', b.dataset.t === t)); $$('.tabpane', root).forEach(p => { p.hidden = p.dataset.p !== t; }); };
+  $$('#setTabs button', root).forEach(b => { b.onclick = () => showTab(b.dataset.t); });
+  showTab(tab);
+  $('#themeSel', root).onchange = e => { T = e.target.value; populate(); };
+  root.addEventListener('change', async e => {
+    const inp = e.target.closest('[data-key]'); if (!inp) return;
+    const key = inp.dataset.key.replace('$T', T), cur = getPath(S.settings, key);
+    let val = inp.type === 'checkbox' ? inp.checked : inp.value;
+    if (typeof cur === 'number') val = Number(val);
+    await saveSettings(patchOf(key, val));
+    if (/^(themes|scripture|kenBurns)/.test(key)) rebuildAfterSettings();
+    if (key === 'transition.effect') $('#selFx').value = val;
+    if (key === 'ui.theme') Theme.apply(val);
+    if (key === 'ui.dblClick') toast('Double-click: ' + (val === 'live' ? 'sends the item live.' : 'adds the item to the schedule and sends it live.'));
+    if (/^voice\./.test(key)) { resetFollower(); if (key === 'voice.model' && S.listening) { stopVoice(); toast('Speech model changed \u2013 press Voice to listen again.'); } }
+    if (key === 'scripture.version') { await loadBible(val); }
+    if (/^remote\./.test(key)) toast('Restart VerseFlow to apply the phone remote setting.');
+  });
+  const logoInfo = () => { const l = S.settings.logoMedia; $('#logoInfo', root).textContent = l ? 'Logo background: ' + l.value.split(/[\\/]/).pop() : 'Logo background: none (plain black)'; };
+  logoInfo();
+  $('#btnLogoBg', root).onclick = async () => { const f = (await vf.invoke('dialog:files', 'Choose a logo background picture or video', ['image', 'video']))[0]; if (!f) return; await setLogoMedia({ type: isVideoPath(f) ? 'video' : 'image', path: f }); logoInfo(); };
+  $('#btnLogoClear', root).onclick = async () => { await setLogoMedia(null); logoInfo(); };
+  // profile import
+  const inProfile = $('#inProfile', root), rep = $('#scanReport', root), prog = $('#importProg', root);
+  $('#btnBrowseProfile', root).onclick = async () => { const p = await vf.invoke('dialog:folder', 'Choose a copy of your EasyWorship profile folder'); if (p) { inProfile.value = p; await saveSettings({ profilePath: p }); $('#btnScan', root).click(); } };
+  $('#btnScan', root).onclick = async () => {
+    if (!inProfile.value.trim()) { toast('Choose the profile folder first.', 'err'); return; }
+    rep.hidden = false; rep.textContent = 'Scanning\u2026';
+    const r = await vf.invoke('profile:inspect', inProfile.value.trim());
+    rep.textContent = [`Profile: ${r.root || '-'}`, `Format: ${r.format}`, `Songs found: ${r.songCount}`, ...r.notes.map(n => '\u2022 ' + n), r.diagnostics.length ? '\nDatabase layout (for support):' : '', ...r.diagnostics.map(d => '  ' + d)].join('\n');
+    rep.classList.toggle('err', !r.ok);
+  };
+  $('#btnImport', root).onclick = async () => {
+    const p = inProfile.value.trim(); if (!p) { toast('Choose the profile folder first.', 'err'); return; }
+    const what = { songs: $('#impSongs', root).checked, media: $('#impMedia', root).checked };
+    prog.textContent = 'Importing\u2026 this can take a minute for large libraries.';
+    try {
+      const r = await vf.invoke('profile:import', p, what);
+      S.songs = await lib('songs', []); S.media = await lib('media', []); delete S.indexes.songs;
+      prog.textContent = `Done. Songs: ${r.added} added` + (r.kept ? `, ${r.kept} kept because you edited them` : '') + `. Media: ${r.media} files` + (r.missing ? ` (${r.missing} linked files were not found on this computer)` : '') + '.';
+      setTab(S.tab); toast('EasyWorship profile imported.', 'ok');
+    } catch (e) { prog.textContent = 'Import failed: ' + e.message; prog.classList.add('err'); }
+  };
+  $('#btnImportBible', root).onclick = async () => {
+    try { const r = await vf.invoke('bibles:import'); if (!r) return; S.bibleList = await vf.invoke('bibles:list'); toast(`Imported ${r.id} (${r.verses} verses).`, 'ok'); $('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name }))); populate(); }
+    catch (e) { toast('Bible import failed: ' + e.message, 'err', 9000); }
+  };
+  $('#btnThemeBg', root).onclick = async () => {
+    const f = (await vf.invoke('dialog:files', 'Choose a background picture or video', ['image', 'video']))[0]; if (!f) return;
+    const kind = /\.(mp4|m4v|mov|avi|wmv|mkv|mpg|mpeg|webm|flv)$/i.test(f) ? 'video' : 'image';
+    await saveSettings({ themes: { [T]: { bg: { kind, value: f, fit: 'cover', motion: kind === 'image' && S.settings.kenBurns ? 'kenburns' : null } } } }); populate(); rebuildAfterSettings();
+  };
+  vf.invoke('remote:info').then(info => {
+    const box = $('#remoteInfo', root); if (!box) return;
+    if (!info || info.error) { box.textContent = (info && info.error) || 'Phone remote is switched off.'; return; }
+    box.replaceChildren(h('div', { class: 'row' }, h('img', { src: info.qr, width: 150, height: 150, alt: 'QR code for the phone remote' }), h('div', {}, h('p', { class: 'hint', text: 'Scan with a phone on the same Wi-Fi to control the service:' }), h('code', { text: info.url }), h('p', { class: 'hint', text: 'OBS / vMix: add a Browser Source (1920\u00d71080) with this address (add &lower=1 for a lower-third caption, &bg=1 to include the background):' }), h('code', { text: info.overlay }))));
+  });
+  modalOnClose = () => { setTab(S.tab); };
+  openModal('Settings', root, true);
+}
+
+
+function liveMenu() {
+  const L = S.live;
+  return [
+    { label: 'Next Slide', shortcut: 'Space', disabled: !L.slides.length, action: () => step(1) }, { label: 'Previous Slide', shortcut: '\u2190', disabled: !L.slides.length, action: () => step(-1) }, 'sep',
+    { label: 'Logo', shortcut: 'F2', checked: L.logo, action: () => toggleFlag('logo') }, { label: 'Black', shortcut: 'F3', checked: L.black, action: () => toggleFlag('black') }, { label: 'Clear', shortcut: 'F4', checked: L.clear, action: () => toggleFlag('clear') }, 'sep',
+    { label: 'Show Reference Only (scripture)', shortcut: 'F8', checked: !!S.settings.scripture.refOnly, action: () => setRefOnly(!S.settings.scripture.refOnly) },
+    { label: 'Transition', items: Object.entries(EFFECT_LABELS).map(([k, l]) => ({ label: l, checked: S.settings.transition.effect === k, action: async () => { await saveSettings({ transition: { effect: k } }); $('#selFx').value = k; } })) },
+    { label: 'Listen with Voice', shortcut: 'F9', checked: S.listening, action: toggleVoice }, 'sep',
+    { label: 'Window Theme', items: [['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as the computer']].map(([k, l]) => ({ label: l, checked: S.settings.ui.theme === k, action: async () => { Theme.apply(k); await saveSettings({ ui: { theme: k } }); } })) },
+    settingsEntry('display')
+  ];
+}
+
+/* ---------------------------------------------------------------- voice */
+const versionIds = () => S.bibleList.map(b => b.id);
+function resetFollower() {
+  const L = S.live, V = S.settings.voice; S.follower = null;
+  if (!L.item || L.slides.length < 2) return;
+  const t = L.item.type; if (!((t === 'song' && V.followLyrics) || (t === 'scripture' && V.followScripture))) return;
+  S.follower = new Mt.Follower(L.slides.map(s => t === 'scripture' ? (s.text || '').replace(/\b\d+\b/g, '') : s.text), { index: L.index, endCover: V.endCover });
+}
+function hideSuggest() { $('#suggest').hidden = true; S.suggestGo = null; clearTimeout(S.suggestTimer); }
+function showSuggest(text, go) {
+  $('#suggestText').textContent = text; $('#suggest').hidden = false; S.suggestGo = go;
+  clearTimeout(S.suggestTimer); S.suggestTimer = setTimeout(hideSuggest, 30000);
+}
+async function presentRef(ref, why, conf, mode) {
+  const version = curVersion(), bible = await loadBible(version);
+  if (!bible.isValid(ref)) return;
+  const r = Object.assign({}, ref); let m = mode;
+  if (!r.vStart) { r.vStart = 1; r.vEnd = Math.min(12, bible.verseCount(r.book, r.chapter)); m = 'suggest'; }   // chapter only: preview the opening verses
+  const item = scriptItem(r, version); showPreview(item);
+  if (m === 'auto') { goLive(S.preview.slides, item, 0); hideSuggest(); setStatus('Voice: ' + item.title + ' (' + why + ')'); }
+  else showSuggest(`${item.title} \u2013 ${why} ${Math.round(conf * 100)}%`, () => goLive(S.preview.slides, item, 0));
+}
+async function changeVersion(id) {
+  await loadBible(id); await saveSettings({ scripture: { version: id } });
+  const L = S.live;
+  if (L.item && L.item.type === 'scripture') { const it = Object.assign({}, L.item, { version: id, title: formatRef(L.item.ref, id) }); showPreview(it); goLive(S.preview.slides, it, Math.min(L.index, S.preview.slides.length - 1)); }
+  else if (S.preview.item && S.preview.item.type === 'scripture') showPreview(Object.assign({}, S.preview.item, { version: id, title: formatRef(S.preview.item.ref, id) }));
+  if (S.tab === 'scriptures') renderScriptures();
+  setStatus('Bible: ' + id);
+}
+function runCommand(c) {
+  setStatus('Voice command: ' + c.cmd + (c.arg && c.arg.id === undefined && typeof c.arg === 'string' ? ' ' + c.arg : ''));
+  switch (c.cmd) {
+    case 'next': step(1); break; case 'prev': step(-1); break;
+    case 'black': toggleFlag('black'); break; case 'clear': toggleFlag('clear'); break; case 'logo': toggleFlag('logo'); break;
+    case 'refonly': setRefOnly(true); break; case 'fullverse': setRefOnly(false); break;
+    case 'version': changeVersion(c.arg); break;
+    case 'goto': presentRef(c.arg, 'voice command', 1, 'auto'); break;
+  }
+}
+function verseIndex(version) {
+  const key = 'v:' + version; if (S.indexes[key]) return S.indexes[key];
+  const idx = new Mt.PhraseIndex();
+  S.bibles[version].chapters.forEach((bk, b) => bk.forEach((ch, c) => ch.forEach((t, v) => idx.add(t, { key: [b, c + 1, v + 1], b, c: c + 1, v: v + 1 }))));
+  return (S.indexes[key] = idx);
+}
+function songIndex() {
+  if (S.indexes.songs) return S.indexes.songs;
+  const idx = new Mt.PhraseIndex();
+  S.songs.forEach(s => VFSlides.parseLyrics(s.lyrics).forEach((blk, i) => idx.add(blk.text, { key: [s.id, i], songId: s.id, first: blk.text.split('\n')[0] })));
+  return (S.indexes.songs = idx);
+}
+const fresh = key => { const now = Date.now(), f = S.lastFire; if (f.key === key && now - f.at < 30000) return false; S.lastFire = { key, at: now }; return true; };
+function onVoiceText(msg) {
+  const text = (msg.text || '').replace(/\s+/g, ' ').trim();
+  if (!text || HALLUCINATION.test(text)) return;
+  const heard = $('#vHeard'); heard.append(h('div', { text })); while (heard.children.length > 3) heard.firstChild.remove();
+  const V = S.settings.voice, L = S.live;
+  if (V.commands) { const c = Sp.parseCommand(text, versionIds(), V.wakeWord); if (c) { runCommand(c); S.vtext = ''; return; } }
+  if (S.follower && L.index >= 0 && !L.black && !L.logo && !L.clear) {
+    const r = S.follower.feed(text);
+    if (r) { L.index = r.index; pushLive(true); setStatus(`Voice: moved to slide ${r.index + 1} (${r.reason})`); }
+  }
+  S.vtext = (S.vtext + ' ' + text).split(/\s+/).slice(-40).join(' ');
+  const bible = S.bibles[curVersion()];
+  if (V.detectRefs && bible) {
+    let refs = Sp.detectReferences(S.vtext, bible).filter(r => r.confidence >= 0.7);
+    if (!refs.length && S.lastRef && Date.now() - S.lastRef.at < 120000) {
+      const f = Sp.detectVerseFollowUp(text);
+      if (f && bible.verseCount(S.lastRef.book, S.lastRef.chapter) >= f.vStart) refs = [Object.assign({}, S.lastRef, { vStart: f.vStart, vEnd: f.vEnd, confidence: 0.85, key: 'fu' + f.vStart + '.' + f.vEnd })];
+    }
+    const r = refs[refs.length - 1];
+    if (r && fresh(r.key)) { S.lastRef = { book: r.book, chapter: r.chapter, at: Date.now() }; S.vtext = ''; presentRef(r, 'heard a reference', r.confidence, V.refMode); return; }
+  }
+  if (V.detectQuotes && bible && S.vtext.split(' ').length >= 6) {
+    const m = verseIndex(curVersion()).searchTail(S.vtext.split(' '), [8, 11, 15], 4);
+    if (m && m.confidence >= V.sensitivity) {
+      const { b, c, v } = m.meta, ref = { book: b, chapter: c, vStart: v, vEnd: null };
+      const inLive = L.item && L.item.type === 'scripture' && L.item.ref.book === b && L.item.ref.chapter === c && v >= L.item.ref.vStart && v <= (L.item.ref.vEnd || L.item.ref.vStart);
+      if (!inLive && fresh('q' + b + '.' + c + '.' + v)) { S.vtext = ''; presentRef(ref, 'heard the verse quoted', m.confidence, V.refMode); return; }
+    }
+  }
+  if (V.detectSongs && S.songs.length && S.vtext.split(' ').length >= 6) {
+    const m = songIndex().searchTail(S.vtext.split(' '), [8, 12], 5);
+    if (m && m.confidence >= V.sensitivity && !(L.item && L.item.type === 'song' && L.item.songId === m.meta.songId) && fresh('s' + m.meta.songId)) {
+      const song = S.songs.find(s => s.id === m.meta.songId); if (!song) return;
+      S.vtext = ''; const item = songItem(song); showPreview(item);
+      const at = Math.max(0, S.preview.slides.findIndex(s => s.text.split('\n')[0] === m.meta.first));
+      const go = () => goLive(S.preview.slides, item, at);
+      if (V.songMode === 'auto') { go(); setStatus('Voice: started \u201c' + song.title + '\u201d'); } else showSuggest(`${song.title} \u2013 heard it being sung ${Math.round(m.confidence * 100)}%`, go);
+    }
+  }
+}
+async function startVoice() {
+  if (S.listening) return;
+  S.listening = true; S.vtext = ''; $('#btnVoice').classList.add('listening'); $('#vStatus').textContent = 'Starting\u2026'; $('#vHeard').replaceChildren();
+  try {
+    await vf.invoke('voice:start', S.settings.voice.model);
+    S.audioId = 0; S.mic = new VoiceInput({ onSegment: pcm => vf.send('voice:audio', { id: ++S.audioId, pcm }), onLevel: l => { $('#vLevel').style.width = Math.round(l * 100) + '%'; } });
+    await S.mic.start(S.settings.voice.device);
+    if (S.settings.voice.detectQuotes) setTimeout(() => { if (S.bibles[curVersion()]) verseIndex(curVersion()); }, 200);
+  } catch (e) { toast('Could not start listening: ' + e.message, 'err', 8000); stopVoice(); }
+  pushRemote();
+}
+function stopVoice() {
+  S.listening = false; if (S.mic) { S.mic.stop(); S.mic = null; } vf.invoke('voice:stop');
+  $('#btnVoice').classList.remove('listening'); $('#vStatus').textContent = 'Off'; $('#vLevel').style.width = '0'; $('#vProgress').hidden = true; pushRemote();
+}
+const toggleVoice = () => (S.listening ? stopVoice() : startVoice());
+
+/* ---------------------------------------------------------------- remote control from phone */
+async function onRemote(c) {
+  switch (c.cmd) {
+    case 'next': step(1); break; case 'prev': step(-1); break;
+    case 'logo': toggleFlag('logo'); break; case 'black': toggleFlag('black'); break; case 'clear': toggleFlag('clear'); break;
+    case 'refToggle': setRefOnly(!S.settings.scripture.refOnly); break;
+    case 'voice': toggleVoice(); break;
+    case 'slide': gotoSlide(+c.arg); break;
+    case 'item': { const i = +c.arg; if (S.schedule[i]) { selectSchedule(i); goLive(S.preview.slides, S.preview.item, 0); } break; }
+    case 'goto': {
+      const bible = await loadBible(curVersion()), t = String(c.arg || '');
+      const r = parseRef(t); if (r && bible.isValid(r)) { presentRef(r, 'from the phone', 1, 'auto'); break; }
+      const s = Sp.detectReferences(t, bible)[0]; if (s) presentRef(s, 'from the phone', 1, 'auto'); break;
+    }
+  }
+}
+
+/* ---------------------------------------------------------------- start-up */
+async function init() {
+  S.settings = await vf.invoke('settings:get');
+  Theme.apply(S.settings.ui.theme); Panes.init(S.settings.ui.layout);
+  [S.songs, S.announcements, S.media, S.schedule] = await Promise.all([lib('songs', []), lib('announcements', []), lib('media', []), lib('schedule', [])]);
+  S.bibleList = await vf.invoke('bibles:list');
+  if (!S.bibleList.some(b => b.id === curVersion()) && S.bibleList.length) await saveSettings({ scripture: { version: S.bibleList[0].id } });
+  await loadBible(curVersion());
+  S.announcements.forEach(VFSlides.annData);
+  S.monitor = new Stage($('#monitor'), { muted: true });
+  S.monitor.render({ black: true, transition: { effect: 'cut', duration: 0 } }, false);
+
+  $('#selFx').replaceChildren(...Object.entries(EFFECT_LABELS).map(([k, l]) => h('option', { value: k, text: l })));
+  $('#selFx').value = S.settings.transition.effect;
+  $('#selFx').onchange = e => saveSettings({ transition: { effect: e.target.value } });
+  $$('#refToggle button').forEach(b => { b.onclick = () => setRefOnly(b.dataset.ref === '1'); b.classList.toggle('on', (b.dataset.ref === '1') === !!S.settings.scripture.refOnly); });
+  $('#btnLogo').onclick = () => toggleFlag('logo'); $('#btnBlack').onclick = () => toggleFlag('black'); $('#btnClear').onclick = () => toggleFlag('clear');
+  $('#btnPrev').onclick = () => step(-1); $('#btnNext').onclick = () => step(1);
+  $('#btnVoice').onclick = toggleVoice; $('#btnBg').onclick = chooseBackground;
+  $('#btnGoLive').onclick = () => goLive(S.preview.slides, S.preview.item, S.previewSel || 0);
+  $('#btnTheme').onclick = async () => { const next = Theme.current() === 'dark' ? 'light' : 'dark'; Theme.apply(next); await saveSettings({ ui: { theme: next } }); };
+  $('#btnPrevView').onclick = () => viewMenuAt($('#btnPrevView')); $('#btnLiveView').onclick = () => viewMenuAt($('#btnLiveView'));
+  wireSizeSlider('#thumbPrev'); wireSizeSlider('#thumbLive'); syncViewControls();
+  $('#prevGrid').addEventListener('keydown', e => {
+    const n = S.preview.slides.length, i = S.previewSel || 0, cols = gridCols($('#prevGrid'));
+    const mv = { ArrowDown: cols, ArrowUp: -cols, ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (mv !== undefined && n) { e.preventDefault(); e.stopPropagation(); selectSlide(Math.max(0, Math.min(n - 1, i + mv)), true); }
+    else if (e.key === 'Enter' && n) { e.preventDefault(); goLive(S.preview.slides, S.preview.item, i); }
+  });
+  // right-click menus on the larger areas (rows and items add their own)
+  ContextMenu.on($('#schedList'), () => scheduleMenu(-1)); ContextMenu.on($('#schedEmpty'), () => scheduleMenu(-1));
+  ContextMenu.on($('#prevGrid'), () => slideMenu(S.previewSel || 0)); ContextMenu.on($('#prevEmpty'), () => slideMenu(0));
+  ContextMenu.on($('#live'), () => liveMenu());
+  $('#btnSettings').onclick = () => openSettings('general'); $('#modalClose').onclick = closeModal;
+  $('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal') closeModal(); });
+  $('#schedUp').onclick = () => moveSelected(-1); $('#schedDown').onclick = () => moveSelected(1); $('#schedDel').onclick = removeSchedule;
+  $('#suggestGo').onclick = () => { const f = S.suggestGo; hideSuggest(); if (f) f(); }; $('#suggestNo').onclick = hideSuggest;
+  $('#mNew').onclick = () => { if (!S.schedule.length || confirm('Start a new, empty schedule?')) { S.schedule = []; clearSchedSel(); persistSchedule(); renderSchedule(); showPreview(null); pushRemote(); } };
+  $('#mOpen').onclick = async () => { try { const d = await vf.invoke('schedule:open'); if (Array.isArray(d)) { S.schedule = d; clearSchedSel(); persistSchedule(); renderSchedule(); showPreview(null); pushRemote(); } } catch (e) { toast('Could not open that schedule: ' + e.message, 'err'); } };
+  $('#mSave').onclick = async () => { if (await vf.invoke('schedule:save', S.schedule)) toast('Schedule saved.', 'ok'); };
+  $$('#resTabs button').forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
+  $('#selOutput').onchange = e => applyOutput(e.target.value);
+
+  window.addEventListener('keydown', e => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+    if (e.key === 'Escape' && !$('#modal').hidden) { closeModal(); return; }
+    if (e.key === 'F2') toggleFlag('logo'); else if (e.key === 'F3') toggleFlag('black'); else if (e.key === 'F4') toggleFlag('clear');
+    else if (e.key === 'F8') setRefOnly(!S.settings.scripture.refOnly); else if (e.key === 'F9') toggleVoice();
+    else if (!typing && $('#modal').hidden && !(e.target.closest && e.target.closest('li,.thumb') && e.key === ' ')) {
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); step(1); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); step(-1); }
+    }
+  });
+  vf.on('remote:cmd', onRemote);
+  vf.on('voice:text', onVoiceText);
+  vf.on('voice:status', m => {
+    if (!S.listening) return;
+    $('#vStatus').textContent = m.state === 'ready' ? 'Listening' : m.msg;
+    const p = $('#vProgress'); p.hidden = !(m.state === 'loading' && m.progress != null); if (!p.hidden) $('i', p).style.width = Math.round(m.progress * 100) + '%';
+    if (m.state === 'error') { toast(m.msg, 'err', 12000); stopVoice(); $('#vStatus').textContent = 'Stopped \u2013 see message'; }
+  });
+  vf.on('import:progress', p => { const e = $('#importProg'); if (e) e.textContent = `Importing songs\u2026 ${p.i} of ${p.n}`; });
+
+  renderSchedule(); renderLive(); showPreview(null); setTab('songs'); await refreshDisplays(); pushRemote();
+  vf.invoke('output:open', S.settings.outputDisplay);
+  vf.invoke('remote:info').then(i => { $('#statusRemote').textContent = i && i.url ? 'Phone remote: ' + i.url.replace(/\?t=.*/, '') : (i && i.error) || ''; });
+  setStatus(`${S.songs.length} songs \u2022 ${S.media.length} media files \u2022 ${S.bibleList.length} Bibles`);
+  if (!S.songs.length && !S.settings.profilePath && !S.settings.welcomed) { await saveSettings({ welcomed: true }); toast('Welcome! Choose a copy of your EasyWorship profile to bring your songs and media across.', '', 9000); openSettings('general'); }
+}
+init().catch(e => { console.error(e); document.body.prepend(h('pre', { class: 'err', text: 'VerseFlow failed to start: ' + (e && e.stack || e) })); });
