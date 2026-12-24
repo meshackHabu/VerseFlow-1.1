@@ -44,23 +44,37 @@ async function loadBible(id) {
 const curVersion = () => S.settings.scripture.version;
 
 /* ---------------------------------------------------------------- small UI helpers */
+/** messages appear to the right of the Voice controls (the #toasts slot inside the Voice box) */
 function toast(msg, kind = '', ms = 4200) {
-  const t = h('div', { class: 'toast ' + kind, text: msg }); $('#toasts').append(t); setTimeout(() => t.remove(), ms);
+  const t = h('div', { class: 'toast ' + kind, text: msg }); $('#toasts').append(t); setTimeout(() => { t.remove(); }, ms);
 }
 const setStatus = m => { $('#statusMsg').textContent = m; };
 let modalOnClose = null;
 function openModal(title, body, wide) {
   $('#modalTitle').textContent = title; const b = $('#modalBody'); b.replaceChildren(body);
+  setWindowState('normal');
   $('.sheet').classList.toggle('wide', !!wide); $('#modal').hidden = false;
   const f = $('input, textarea, select, button', b); if (f) f.focus();
 }
+/** the dialog as a window: 'normal', 'min' (shrunk to its title bar, the app stays usable), or 'max' */
+function setWindowState(state) {
+  const sheet = $('.sheet'), modal = $('#modal');
+  sheet.classList.toggle('min', state === 'min'); sheet.classList.toggle('max', state === 'max');
+  modal.classList.toggle('minimised', state === 'min');
+  $('#modalMin').setAttribute('aria-pressed', String(state === 'min'));
+  $('#modalMax').innerHTML = state === 'max' ? '&#10064;' : '&#9633;';
+  $('#modalMax').title = state === 'max' ? 'Restore' : 'Maximise'; $('#modalMax').setAttribute('aria-label', state === 'max' ? 'Restore' : 'Maximise');
+  $('#modalMin').title = state === 'min' ? 'Restore' : 'Minimise';
+}
+$('#modalMin').onclick = () => setWindowState($('.sheet').classList.contains('min') ? 'normal' : 'min');
+$('#modalMax').onclick = () => setWindowState($('.sheet').classList.contains('max') ? 'normal' : 'max');
 function closeModal() { $('#modal').hidden = true; $('#modalBody').replaceChildren(); if (modalOnClose) { const f = modalOnClose; modalOnClose = null; f(); } }
 
 /* ---------------------------------------------------------------- items */
 const songItem = s => ({ id: uid(), type: 'song', title: s.title, songId: s.id });
 const annItem = a => ({ id: uid(), type: 'announcement', title: a.title || 'Announcement', annId: a.id });
 const mediaItem = m => ({ id: uid(), type: 'media', title: m.name, media: { path: m.path, type: m.type, name: m.name } });
-const timerItem = (minutes, label) => ({ id: uid(), type: 'countdown', title: `Countdown ${minutes} min` + (label ? ' \u2013 ' + label : ''), minutes, label });
+const timerItem = (minutes, label, fmt) => ({ id: uid(), type: 'countdown', title: `Countdown ${minutes} min` + (label ? ' \u2013 ' + label : ''), minutes, label, fmt: fmt && Object.keys(fmt).length ? Object.assign({}, fmt) : undefined });
 const scriptItem = (ref, version) => ({ id: uid(), type: 'scripture', title: formatRef(ref, version), ref, version });
 const TYPE_BADGE = { song: '\u266a', scripture: 'B', announcement: '!', media: '\u25a3', countdown: '\u23f1' };
 
@@ -74,6 +88,13 @@ function legacyCopy(t, done) { const ta = h('textarea', { style: 'position:fixed
 function editItemSource(it) {
   if (it.type === 'song') { const s = S.songs.find(x => x.id === it.songId); if (s) editSong(s); }
   else if (it.type === 'announcement') { const a = S.announcements.find(x => x.id === it.annId); if (a) editAnn(a); }
+  else if (it.type === 'scripture') {
+    openScriptureEditor(it, () => {
+      persistSchedule(); renderSchedule();
+      if (S.preview.item && S.preview.item.id === it.id) showPreview(it);
+      if (S.live.itemId === it.id) rebuildAfterSettings();
+    });
+  }
 }
 function updateScheduleItems() { rebuildAfterSettings(); renderSchedule(); toast('Schedule items updated from the library.', 'ok'); }
 function scheduleMenu(i) {
@@ -83,7 +104,7 @@ function scheduleMenu(i) {
     const at = i >= 0 ? i : sel[0];
     items.push(
       { label: 'Go Live', shortcut: 'Double-click', action: () => { selectSchedule(at); goLive(S.preview.slides, S.preview.item, 0); } },
-      { label: 'Edit\u2026', disabled: !one || !(one.type === 'song' || one.type === 'announcement'), action: () => editItemSource(one) },
+      { label: 'Edit\u2026', disabled: !one || !(one.type === 'song' || one.type === 'announcement' || one.type === 'scripture'), action: () => editItemSource(one) },
       { label: 'Edit Note\u2026', shortcut: 'F2', disabled: !one, action: () => editNote(sel[0]) },
       { label: 'Change Background\u2026', disabled: !one || one.type === 'media' || one.type === 'countdown', action: () => { selectSchedule(sel[0]); chooseBackground(); } },
       'sep',
@@ -98,7 +119,7 @@ function scheduleMenu(i) {
   return items;
 }
 function renderSchedule() {
-  const ul = $('#schedList'); ul.replaceChildren();
+  const ul = $('#schedList'), top = ul.scrollTop; ul.replaceChildren();
   $('#schedEmpty').hidden = S.schedule.length > 0;
   S.schedule.forEach((it, i) => {
     const picked = S.schedSet.has(i);
@@ -108,7 +129,7 @@ function renderSchedule() {
       h('span', { class: 'ty ' + it.type, text: TYPE_BADGE[it.type] || '?' }),
       h('span', { class: 'tn' }, h('span', { class: 't', text: it.title }), note),
       it.id === S.live.itemId ? h('span', { class: 'live-dot', title: 'Live' }) : null);
-    li.onclick = e => { setSchedSel(i, e); renderSchedule(); showPreview(it); focusSched(i); };
+    li.onclick = e => { setSchedSel(i, e); paintSchedSel(); showPreview(it); focusSched(i, true); };
     li.ondblclick = () => { selectSchedule(i); goLive(S.preview.slides, S.preview.item, 0); };
     li.onkeydown = e => {
       if (e.target !== li) return;
@@ -118,7 +139,7 @@ function renderSchedule() {
       else if (k === 'F2') { e.preventDefault(); editNote(i); }
       else if (k === 'ArrowDown' || k === 'ArrowUp') {
         e.preventDefault(); const j = i + (k === 'ArrowDown' ? 1 : -1);
-        if (j >= 0 && j < S.schedule.length) { setSchedSel(j, { shiftKey: e.shiftKey }); renderSchedule(); showPreview(S.schedule[j]); focusSched(j); }
+        if (j >= 0 && j < S.schedule.length) { setSchedSel(j, { shiftKey: e.shiftKey }); paintSchedSel(); showPreview(S.schedule[j]); focusSched(j, true); }
       }
       else if ((e.ctrlKey || e.metaKey) && (k === 'a' || k === 'A')) { e.preventDefault(); S.schedSet = new Set(S.schedule.map((_, x) => x)); renderSchedule(); }
       else return;
@@ -136,8 +157,12 @@ function renderSchedule() {
     ContextMenu.on(li, () => scheduleMenu(i));
     ul.append(li);
   });
+  ul.scrollTop = top;   // redrawing must not move the list (a double-click should land on the row that was clicked)
 }
-const focusSched = i => { const li = $$('#schedList li')[i]; if (li) li.focus(); };
+/** shows the selection by changing the classes only, so a double-click lands on the row that was clicked */
+function paintSchedSel() { $$('#schedList li').forEach(li => { const on = S.schedSet.has(+li.dataset.i); li.classList.toggle('sel', on); li.setAttribute('aria-selected', String(on)); }); }
+/** focus a schedule row; the list only scrolls to it when it is off screen (reveal) */
+const focusSched = (i, reveal) => { const li = $$('#schedList li')[i]; if (!li) return; li.focus({ preventScroll: true }); if (reveal) li.scrollIntoView({ block: 'nearest' }); };
 const persistSchedule = debounce(() => save('schedule'), 300);
 function addToSchedule(item, select = true) {
   S.schedule.push(item); persistSchedule(); setSchedSel(S.schedule.length - 1, {}); renderSchedule();
@@ -286,7 +311,7 @@ function liveTileMenu(i) {
  * draws the slides of one item into the Preview ('prev') or Live ('live') list: ledger rows, or icon tiles.
  * Icon tiles are drawn only when they scroll into view, so an item with many slides stays quick.
  */
-function fillSlideGrid(which, slides, stages, { onPick, onGo, menuFor }) {
+function fillSlideGrid(which, slides, stages, { onPick, onClick, onGo, menuFor }) {
   const P = PANEL[which], grid = $(P.grid), ledger = P.view() === 'ledger';
   grid.className = 'slidegrid ' + (ledger ? 'ledger' : 'icons');
   grid.style.setProperty('--thumb-min', P.size() + 'px');
@@ -317,7 +342,7 @@ function fillSlideGrid(which, slides, stages, { onPick, onGo, menuFor }) {
         tv, h('div', { class: 'cap' }, h('b', { text: s.label || 'Slide ' + (i + 1) }), warn || h('span', { text: String(i + 1) })));
       row._tv = tv; row._slide = s; io.observe(row);
     }
-    row.onclick = () => onPick(i);
+    row.onclick = () => (onClick || onPick)(i);
     row.ondblclick = () => onGo(i);
     ContextMenu.on(row, () => { onPick(i); return menuFor(i); });
     grid.append(row);
@@ -345,6 +370,7 @@ function renderLive() {
   $('#liveEmpty').hidden = L.slides.length > 0;
   fillSlideGrid('live', L.slides, S.liveThumbs, {
     onPick: () => {},
+    onClick: i => gotoSlide(i),
     onGo: i => gotoSlide(i),
     menuFor: i => liveTileMenu(i)
   });
@@ -678,9 +704,12 @@ function renderAnnouncements() {
 /* ----- timers */
 function renderTimers() {
   const min = h('input', { type: 'number', min: 1, max: 120, value: 5, style: 'width:6em', 'aria-label': 'Minutes' }), label = h('input', { type: 'text', placeholder: 'Caption, e.g. Service starts in', 'aria-label': 'Caption' });
+  let fmt = {};
+  const bar = fmtBar(p => { fmt = p === null ? {} : Object.assign({}, fmt, p); bar.sync(fmt); });
   $('#resBody').replaceChildren(h('div', { class: 'rbar' }, 'Countdown', min, 'minutes', label,
-    h('button', { class: 'primary', text: 'Add to schedule', onclick: () => addToSchedule(timerItem(+min.value || 5, label.value)) }),
-    h('button', { text: 'Start now', onclick: () => { const it = timerItem(+min.value || 5, label.value); showPreview(it); goLive(S.preview.slides, it, 0); } })),
+    h('button', { class: 'primary', text: 'Add to schedule', onclick: () => addToSchedule(timerItem(+min.value || 5, label.value, fmt)) }),
+    h('button', { text: 'Start now', onclick: () => { const it = timerItem(+min.value || 5, label.value, fmt); showPreview(it); goLive(S.preview.slides, it, 0); } })),
+    bar.el,
     h('div', { class: 'empty', text: 'A countdown fills the screen with the time remaining. Use it before the service or between segments.' }));
 }
 

@@ -14,6 +14,20 @@
     };
   }
 
+  /** per-slide formatting from the editors: font, bold, italic, underline, capitals, alignment, line spacing */
+  function applyFmt(s, fmt) {
+    if (!fmt) return s;
+    const f = s.font;
+    if (fmt.family) f.family = fmt.family;
+    if (fmt.bold) f.weight = 700;
+    if (fmt.italic) f.italic = true;
+    if (fmt.underline) f.underline = true;
+    if (fmt.caps) f.caps = true;
+    if (fmt.align) f.align = fmt.align;
+    if (fmt.lh) f.lineHeight = fmt.lh;
+    return s;
+  }
+
   /* ---------------------------------------------------------------- song sections and labels */
   const WORDS = 'verse|chorus|pre[- ]?chorus|bridge|tag|intro|outro|ending|refrain|interlude|instrumental|coda|vamp|turnaround|slide|hook|rap|ad[- ]?lib';
   const LABEL_RE = new RegExp('^(?:(?:' + WORDS + ')\\s*\\d{0,2}[a-z]?|(?:v|c|b|pc)\\d{1,2})\\s*(?:\\[[^\\]]{0,12}\\]|\\(\\s*x?\\d{1,2}\\s*x?\\s*\\))?\\s*:?$', 'i');
@@ -39,7 +53,7 @@
     });
     return out;
   }
-  const songSections = song => resolveRepeats(song.slides ? song.slides.map(s => ({ label: s.label || '', text: s.text || '' })) : parseSections(song.lyrics));
+  const songSections = song => resolveRepeats(song.slides ? song.slides.map(s => ({ label: s.label || '', text: s.text || '', fmt: s.fmt })) : parseSections(song.lyrics));
 
   function labelType(label) {
     const l = String(label || '').toLowerCase();
@@ -69,6 +83,7 @@
       while (queue.length) {                                         // a block with too many lines for one slide is halved at a line break
         const text = queue.shift(), s = template(ctx, 'song', bg);
         s.text = text; s.label = sec.label; s.labelType = labelType(sec.label); s.title = song.title;   // label is for the operator only
+        applyFmt(s, sec.fmt);
         layoutSlide(s);
         const lines = text.split('\n');
         if (s.overflow && lines.length > 1) { const h = Math.ceil(lines.length / 2); queue.unshift(lines.slice(0, h).join('\n'), lines.slice(h).join('\n')); continue; }
@@ -80,7 +95,26 @@
   }
 
   /* ---------------------------------------------------------------- scripture */
+  /** scripture the editor has changed (item.custom): each card is a slide, split only where it does not fit */
+  function customScriptureSlides(item, ctx, bg) {
+    const cfg = ctx.settings.scripture, b = ctx.bible(item.version);
+    const base = { ref: cfg.showReference === false ? null : formatRef(item.ref, item.version), refPlain: formatRef(item.ref),
+      versionName: b ? b.name : item.version, versionId: item.version };
+    const mk = (text, c, num) => { const s = template(ctx, 'scripture', bg); Object.assign(s, base, { text, verseNum: num || null, label: c.title || formatRef(item.ref) }); return applyFmt(s, c.fmt); };
+    const out = [];
+    item.custom.forEach(c => {
+      const probe = mk('', c, null); if (probe.ref) probe.ref = 'X';
+      const words = String(c.text || '').split(/\s+/).filter(Boolean).map(t => ({ text: t }));
+      const chunks = splitWords(words, t => fitsAtMin(t, probe), { delims: cfg.delimiters });
+      const group = chunks.map((ch, i) => mk(ch.text, c, i === 0 ? c.verseNum : null));
+      group.forEach(layoutSlide);
+      const size = Math.min.apply(null, group.map(s => s.fontSize)); group.forEach(s => { s.fontSize = size; });
+      out.push(...group);
+    });
+    return out;
+  }
   function scriptureSlides(item, ctx, bg) {
+    if (item.custom && item.custom.length) return customScriptureSlides(item, ctx, bg);
     const bible = ctx.bible(item.version), cfg = ctx.settings.scripture;
     if (!bible) return [Object.assign(template(ctx, 'scripture', bg), { text: `Bible "${item.version}" is not loaded.`, label: 'Missing' })];
     const r = item.ref, verses = bible.passage(r), delims = cfg.delimiters, out = [];
@@ -136,13 +170,14 @@
     a.slides.forEach(card => {
       const text = (card.useSummary && card.summary ? card.summary : card.text || '').trim();
       if (!text && !card.title) return;
-      const tmpl = template(ctx, 'announcement', bg); tmpl.ref = a.showTitles !== false && card.title ? 'X' : null;
+      const tmpl = template(ctx, 'announcement', bg); tmpl.ref = a.showTitles !== false && card.title ? 'X' : null; applyFmt(tmpl, card.fmt);
       const words = text.split(/\s+/).filter(Boolean).map(w => ({ text: w, verse: 0 }));
       const chunks = words.length ? splitWords(words, t => fitsAtMin(t, tmpl), { delims: ',.:;!?' }) : [{ text: '' }];
       chunks.forEach(c => {
         const s = template(ctx, 'announcement', bg);
         Object.assign(s, { text: c.text, ref: a.showTitles !== false && card.title ? card.title : null, label: card.title || 'Announcement', title: card.title });
         s.refStyle.position = 'top'; s.refStyle.color = '#f2d98b'; s.refStyle.size = 56;
+        applyFmt(s, card.fmt);
         out.push(layoutSlide(s));
       });
     });
@@ -157,7 +192,7 @@
   function countdownSlide(item, ctx, bg) {
     const s = template(ctx, 'announcement', bg);
     Object.assign(s, { kind: 'countdown', text: item.label || '', label: item.title, seconds: Math.round((item.minutes || 5) * 60), fontSize: 280 });
-    s.font.align = 'center'; return s;
+    s.font.align = 'center'; return applyFmt(s, item.fmt);
   }
 
   function buildItem(item, ctx) {
@@ -180,7 +215,7 @@
     return slide;
   }
   root.VFSlides = {
-    buildItem, songSlides, scriptureSlides, announcementSlides, resolve, template,
+    buildItem, songSlides, scriptureSlides, announcementSlides, resolve, template, applyFmt,
     parseSections, sectionsToText, songSections, labelType, labelColor, isLabel, annData,
     parseLyrics: parseSections                      // kept for older callers
   };

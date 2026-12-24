@@ -15,6 +15,7 @@
   function applyFont(el, f, size) {
     const s = el.style;
     s.fontFamily = f.family; s.fontWeight = f.weight; s.fontSize = size + 'px'; s.lineHeight = f.lineHeight;
+    s.fontStyle = f.italic ? 'italic' : 'normal'; s.textDecoration = f.underline ? 'underline' : 'none';
     s.textAlign = f.align; s.textTransform = f.caps ? 'uppercase' : 'none'; s.color = f.color;
     s.textShadow = f.shadow ? '0 3px 10px rgba(0,0,0,.75), 0 1px 2px rgba(0,0,0,.9)' : 'none';
     s.webkitTextStroke = f.outline ? Math.max(2, size / 28) + 'px rgba(0,0,0,.85)' : '0';
