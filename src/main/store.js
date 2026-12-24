@@ -6,7 +6,7 @@ const DEFAULT_SETTINGS = {
   profilePath: '', outputDisplay: 'auto', mediaFolders: [],
   transition: { effect: 'fade', duration: 700, black: 'fade', clear: 'fade', logo: 'fade' },
   scripture: { version: 'KJV', refOnly: false, verseNumbers: true, showReference: true, breakOnVerse: true, refPosition: 'bottom', delimiters: ',.:;' },
-  ui: { theme: 'dark', dblClick: 'live', previewView: 'ledger', thumbSize: 230, mediaSize: 150, sort: { songs: 'title', media: 'name' }, layout: { sched: 300, live: 440, res: 330, rsLeft: 560, rsVer: 150, liveTop: 400 } },
+  ui: { theme: 'dark', dblClick: 'live', previewView: 'ledger', thumbSize: 230, liveView: 'ledger', liveThumbSize: 230, mediaSize: 150, sort: { songs: 'title', media: 'name' }, layout: { sched: 300, live: 440, res: 330, rsLeft: 560, rsVer: 150 } },
   logoMedia: null,
   voice: {
     device: '', model: 'Xenova/whisper-base.en', commands: true, wakeWord: '',

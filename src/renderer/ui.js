@@ -13,7 +13,7 @@ const Theme = (() => {
 
 /* ---------------------------------------------------------------- resizable panes */
 const Panes = (() => {
-  const DEF = { sched: 300, live: 440, res: 330, rsLeft: 560, rsVer: 150, liveTop: 400 };
+  const DEF = { sched: 300, live: 440, res: 330, rsLeft: 560, rsVer: 150 };
   let layout = Object.assign({}, DEF);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   function fix(l) {
@@ -23,14 +23,13 @@ const Panes = (() => {
     l.res = clamp(l.res, 120, Math.max(120, H - 40 - 26 - 6 - 170));
     l.rsLeft = clamp(l.rsLeft, 200, Math.max(200, W - 150 - 260));
     l.rsVer = clamp(l.rsVer, 90, Math.max(90, W * 0.3));
-    l.liveTop = clamp(l.liveTop, 200, Math.max(200, H - 40 - 26 - 6 - l.res - 4 - 110));
     return l;
   }
   function paint() {
     const r = document.documentElement.style;
     r.setProperty('--w-sched', layout.sched + 'px'); r.setProperty('--w-live', layout.live + 'px');
     r.setProperty('--h-res', layout.res + 'px'); r.setProperty('--rs-left', layout.rsLeft + 'px');
-    r.setProperty('--h-livetop', layout.liveTop + 'px'); r.setProperty('--rs-ver', layout.rsVer + 'px');
+    r.setProperty('--rs-ver', layout.rsVer + 'px');
   }
   let saveTimer;
   const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveSettings({ ui: { layout: Object.assign({}, layout) } }), 150); };
@@ -67,7 +66,6 @@ const Panes = (() => {
     attach(document.getElementById('spl1'), 'x', 'sched', 1);
     attach(document.getElementById('spl2'), 'x', 'live', -1);
     attach(document.getElementById('spl3'), 'y', 'res', -1);
-    attach(document.getElementById('spl4'), 'y', 'liveTop', 1);
     window.addEventListener('resize', () => { fix(layout); paint(); });
   }
   /** divider between the list and the side pane inside the resource panel */

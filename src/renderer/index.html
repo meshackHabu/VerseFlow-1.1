@@ -32,7 +32,7 @@
 
     <section class="panel" id="preview">
       <div class="phead"><h2>Preview</h2><span class="sub" id="prevTitle"></span><div class="tools">
-        <button id="btnPrevView" class="viewbtn" aria-haspopup="menu" title="How the slides are shown">View &#9662;</button><input type="range" class="thumbsz" id="thumbPrev" min="120" max="420" step="10" aria-label="Icon size" title="Icon size" hidden>
+        <button id="btnPrevView" class="viewbtn" aria-haspopup="menu" title="How the slides are shown">View &#9662;</button><input type="range" class="thumbsz" id="thumbPrev" min="120" max="420" step="10" aria-label="Preview icon size" title="Preview icon size" hidden>
         <button id="btnBg" title="Choose a different background for this item">Background&hellip;</button>
         <button id="btnGoLive" class="primary" title="Send the selected slide live (or double-click it)">Go Live</button></div></div>
       <div id="prevGrid" class="slidegrid"></div>
@@ -41,11 +41,12 @@
     <div class="splitter v" id="spl2" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the Live panel (drag, or use the arrow keys; double-click to reset)"></div>
 
     <section class="panel" id="live">
-      <div class="phead"><h2>Live</h2>
+      <div class="phead"><h2>Live</h2><span class="sub" id="liveTitle"></span>
+        <div class="tools" style="margin-left:0"><button id="btnLiveView" class="viewbtn" aria-haspopup="menu" title="How the slides in the Live section are listed (does not change the audience output)">View &#9662;</button><input type="range" class="thumbsz" id="thumbLive" min="120" max="420" step="10" aria-label="Live icon size" title="Live icon size" hidden></div>
         <div class="tools big"><button id="btnLogo" title="Logo (F2)">Logo</button><button id="btnBlack" title="Black (F3)">Black</button><button id="btnClear" title="Clear (F4)">Clear</button></div>
       </div>
-      <div id="liveTop">
-        <div id="monitor"></div>
+      <div id="liveGrid" class="slidegrid"></div>
+      <div class="empty" id="liveEmpty">Nothing is live. The slides of the song, verse or announcement that is live appear here; double-click one to show it.</div>
       <div class="livebar">
         <button id="btnPrev" title="Previous slide (&larr;)">&#9664; Prev</button>
         <span id="liveInfo">Nothing live</span>
@@ -67,11 +68,6 @@
         <div id="vHeard" aria-live="polite"></div>
         <div id="suggest" hidden><span id="suggestText"></span><button id="suggestGo">Go live</button><button id="suggestNo" class="ghost">Dismiss</button></div>
       </div>
-      </div>
-      <div class="splitter h" id="spl4" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Resize the Live monitor and controls (drag, or use the up and down arrow keys; double-click to reset)"></div>
-      <div class="phead slim"><h2>Slides</h2><span class="sub" id="liveTitle"></span><div class="tools"><button id="btnLiveView" class="viewbtn" aria-haspopup="menu" title="How the live slides are shown">View &#9662;</button><input type="range" class="thumbsz" id="thumbLive" min="120" max="420" step="10" aria-label="Icon size" title="Icon size" hidden></div></div>
-      <div id="liveGrid" class="slidegrid"></div>
-      <div class="empty" id="liveEmpty">Nothing is live. The slides of the song, verse or announcement that is live appear here; double-click one to show it.</div>
     </section>
   </main>
 

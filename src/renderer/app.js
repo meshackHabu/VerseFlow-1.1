@@ -226,7 +226,12 @@ const PRESET_SIZE = { large: 340, medium: 230, small: 150 };
 const viewLabel = v => (VIEWS.find(x => x[0] === v) || VIEWS[0])[1];
 /** the icon preset nearest to a slider size, so the View menu agrees with the slider */
 const presetFor = size => (size >= 290 ? 'large' : size >= 190 ? 'medium' : 'small');
-const gridCols = grid => (S.settings.ui.previewView === 'ledger' ? 1 : Math.max(1, Math.floor(grid.clientWidth / ((S.settings.ui.thumbSize || 230) + 10))));
+/* The Preview and Live lists keep separate views. They only change how the slides are listed in VerseFlow; the audience output is not affected. */
+const PANEL = {
+  prev: { grid: '#prevGrid', btn: '#btnPrevView', slider: '#thumbPrev', view: () => S.settings.ui.previewView || 'ledger', size: () => S.settings.ui.thumbSize || 230, key: 'previewView', sizeKey: 'thumbSize' },
+  live: { grid: '#liveGrid', btn: '#btnLiveView', slider: '#thumbLive', view: () => S.settings.ui.liveView || 'ledger', size: () => S.settings.ui.liveThumbSize || 230, key: 'liveView', sizeKey: 'liveThumbSize' }
+};
+const gridCols = which => { const P = PANEL[which]; return P.view() === 'ledger' ? 1 : Math.max(1, Math.floor($(P.grid).clientWidth / (P.size() + 10))); };
 function showPreview(item) {
   S.preview = { item, slides: item ? VFSlides.buildItem(item, ctx) : [] }; S.previewSel = 0;
   renderPreview();
@@ -236,27 +241,26 @@ function selectSlide(i, focus) {
   $$('#prevGrid > *').forEach((el, k) => el.classList.toggle('sel', k === i));
   const el = $$('#prevGrid > *')[i]; if (el) { el.scrollIntoView({ block: 'nearest' }); if (focus) el.focus(); }
 }
-/** the View menu: one setting for the Preview and Live slide lists, so the two always match */
-const viewItems = () => VIEWS.map(([k, l]) => ({ label: l, checked: S.settings.ui.previewView === k, action: () => setSlideView(k, PRESET_SIZE[k]) }));
-function viewMenuAt(btn) { const r = btn.getBoundingClientRect(); ContextMenu.show(r.left, r.bottom + 4, viewItems()); }
-async function setSlideView(v, size) {
-  const ui = { previewView: v }; if (size) ui.thumbSize = size;
-  await saveSettings({ ui }); syncViewControls(); renderPreview(); renderLive();
+/** the View menu for one panel */
+const viewItems = which => VIEWS.map(([k, l]) => ({ label: l, checked: PANEL[which].view() === k, action: () => setSlideView(which, k, PRESET_SIZE[k]) }));
+function viewMenuAt(btn, which) { const r = btn.getBoundingClientRect(); ContextMenu.show(r.left, r.bottom + 4, viewItems(which)); }
+async function setSlideView(which, v, size) {
+  const P = PANEL[which], ui = { [P.key]: v }; if (size) ui[P.sizeKey] = size;
+  await saveSettings({ ui }); syncViewControls(which);
+  if (which === 'live') renderLive(); else renderPreview();
 }
-function syncViewControls() {
-  const v = S.settings.ui.previewView, size = S.settings.ui.thumbSize || 230;
-  ['#btnPrevView', '#btnLiveView'].forEach(id => { $(id).textContent = 'View: ' + viewLabel(v) + ' \u25be'; });
-  ['#thumbPrev', '#thumbLive'].forEach(id => { const r = $(id); r.value = size; r.hidden = v === 'ledger'; });
+function syncViewControls(which) {
+  for (const k of which ? [which] : ['prev', 'live']) {
+    const P = PANEL[k];
+    $(P.btn).textContent = 'View: ' + viewLabel(P.view()) + ' \u25be';
+    const r = $(P.slider); r.value = P.size(); r.hidden = P.view() === 'ledger';
+  }
 }
-/** dragging the size slider resizes the icons at once; the choice is saved when you let go */
-function wireSizeSlider(id) {
-  const r = $(id);
-  r.oninput = () => {
-    const size = +r.value; S.settings.ui.thumbSize = size;
-    $$('#prevGrid, #liveGrid').forEach(g => g.style.setProperty('--thumb-min', size + 'px'));
-    $$('#thumbPrev, #thumbLive').forEach(x => { x.value = size; });
-  };
-  r.onchange = () => setSlideView(presetFor(+r.value), +r.value);
+/** dragging the size slider resizes that panel's icons at once; the choice is saved when you let go */
+function wireSizeSlider(which) {
+  const P = PANEL[which], r = $(P.slider);
+  r.oninput = () => { const size = +r.value; S.settings.ui[P.sizeKey] = size; $(P.grid).style.setProperty('--thumb-min', size + 'px'); };
+  r.onchange = () => setSlideView(which, presetFor(+r.value), +r.value);
 }
 function slideMenu(i) {
   const it = S.preview.item, s = S.preview.slides[i];
@@ -265,7 +269,7 @@ function slideMenu(i) {
     { label: 'Edit\u2026', disabled: !it || !(it.type === 'song' || it.type === 'announcement'), action: () => editItemSource(it) },
     { label: 'Change Background\u2026', disabled: !it || it.type === 'media' || it.type === 'countdown', action: chooseBackground },
     { label: 'Copy Slide Text', disabled: !s || !s.text, action: () => copyText((s.verseNum ? s.verseNum + ' ' : '') + s.text) },
-    'sep', { label: 'View', items: viewItems() },
+    'sep', { label: 'View', items: viewItems('prev') },
     { label: 'Update Items in Schedule', action: updateScheduleItems }, 'sep', settingsEntry('scripture')
   ];
 }
@@ -275,17 +279,17 @@ function liveTileMenu(i) {
     { label: 'Go Live', shortcut: 'Double-click', action: () => gotoSlide(i) },
     { label: 'Next Slide', shortcut: 'Space', action: () => step(1) },
     { label: 'Copy Slide Text', disabled: !s || !s.text, action: () => copyText((s.verseNum ? s.verseNum + ' ' : '') + s.text) },
-    'sep', { label: 'View', items: viewItems() }, 'sep', settingsEntry('general')
+    'sep', { label: 'View', items: viewItems('live') }, 'sep', settingsEntry('general')
   ];
 }
 /**
- * draws the slides of one item into a Preview or Live grid: ledger rows, or icon tiles.
+ * draws the slides of one item into the Preview ('prev') or Live ('live') list: ledger rows, or icon tiles.
  * Icon tiles are drawn only when they scroll into view, so an item with many slides stays quick.
  */
-function fillSlideGrid(grid, slides, stages, { onPick, onGo, menuFor }) {
-  const ledger = S.settings.ui.previewView === 'ledger';
+function fillSlideGrid(which, slides, stages, { onPick, onGo, menuFor }) {
+  const P = PANEL[which], grid = $(P.grid), ledger = P.view() === 'ledger';
   grid.className = 'slidegrid ' + (ledger ? 'ledger' : 'icons');
-  grid.style.setProperty('--thumb-min', (S.settings.ui.thumbSize || 230) + 'px');
+  grid.style.setProperty('--thumb-min', P.size() + 'px');
   if (grid._io) grid._io.disconnect();
   const io = ledger ? null : new IntersectionObserver(entries => {
     entries.forEach(en => {
@@ -325,7 +329,7 @@ function renderPreview() {
   $('#prevTitle').textContent = item ? item.title : '';
   $('#prevEmpty').hidden = !!item && slides.length > 0;
   $('#btnBg').hidden = !item || item.type === 'media'; $('#btnGoLive').hidden = !slides.length;
-  fillSlideGrid($('#prevGrid'), slides, S.thumbs, {
+  fillSlideGrid('prev', slides, S.thumbs, {
     onPick: i => selectSlide(i),
     onGo: i => goLive(S.preview.slides, S.preview.item, i),
     menuFor: i => slideMenu(i)
@@ -333,13 +337,13 @@ function renderPreview() {
   selectSlide(Math.min(S.previewSel, Math.max(0, slides.length - 1)));
   markLiveThumb();
 }
-/** the Live panel's slide list: same views as the Preview panel, marking the slide that is live */
+/** the Live section's slide list: its own view, marking the slide that is live */
 function renderLive() {
   S.liveThumbs.forEach(t => t.destroy()); S.liveThumbs = [];
   const L = S.live;
   $('#liveTitle').textContent = L.item ? L.title : '';
   $('#liveEmpty').hidden = L.slides.length > 0;
-  fillSlideGrid($('#liveGrid'), L.slides, S.liveThumbs, {
+  fillSlideGrid('live', L.slides, S.liveThumbs, {
     onPick: () => {},
     onGo: i => gotoSlide(i),
     menuFor: i => liveTileMenu(i)
@@ -369,9 +373,7 @@ function goLive(slides, item, index) {
 function pushLive(animate = true) {
   const L = S.live, cur = L.slides[L.index];
   L.resolved = cur ? VFSlides.resolve(cur, ctx) : null;
-  S.monitor.render(makeState(), animate);
   vf.send('output:state', makeState());
-  $('#monitor').classList.toggle('on', !!cur && !L.black && !L.clear && !L.logo);
   $('#liveInfo').textContent = L.black ? 'Black' : L.logo ? 'Logo' : L.clear ? 'Cleared' : cur ? `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}` : 'Nothing live';
   ['Logo', 'Black', 'Clear'].forEach(n => $('#btn' + n).setAttribute('aria-pressed', String(!!L[n.toLowerCase()])));
   markLiveThumb(); renderSchedule(); pushRemote();
@@ -389,6 +391,7 @@ function toggleFlag(name) {
   L.black = L.logo = L.clear = false; L[name] = !was; pushLive(); 
 }
 async function setRefOnly(on) {
+  if (S.sc) S.sc.refPick = null;
   await saveSettings({ scripture: { refOnly: !!on } });
   $$('#refToggle button').forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!on));
   $$('.refseg button').forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!on));
@@ -424,10 +427,13 @@ function setTab(t) {
   ({ songs: renderSongs, scriptures: renderScriptures, media: renderMedia, announcements: renderAnnouncements, timers: renderTimers })[t]();
 }
 const refSeg = send => {
-  const seg = h('div', { class: 'seg refseg', title: 'Show the full verse or only its reference (F8). Double-click to send the selected verses live this way.' },
-    h('button', { 'data-ref': '0', text: 'Full verse', onclick: () => setRefOnly(false), ondblclick: () => send && send(false) }),
-    h('button', { 'data-ref': '1', text: 'Reference only', onclick: () => setRefOnly(true), ondblclick: () => send && send(true) }));
-  $$('button', seg).forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!S.settings.scripture.refOnly));
+  const sc = S.sc;
+  const shown = () => (sc.refPick != null ? sc.refPick : !!S.settings.scripture.refOnly);
+  const seg = h('div', { class: 'seg refseg', title: 'Click to choose; double-click to send the selected verses live this way (F8 switches the output at once)' },
+    h('button', { 'data-ref': '0', text: 'Full verse', onclick: () => { sc.refPick = false; paint(); }, ondblclick: () => { sc.refPick = null; send(false); } }),
+    h('button', { 'data-ref': '1', text: 'Reference only', onclick: () => { sc.refPick = true; paint(); }, ondblclick: () => { sc.refPick = null; send(true); } }));
+  const paint = () => $$('button', seg).forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === shown()));
+  paint();
   return seg;
 };
 
@@ -490,14 +496,28 @@ async function renderScriptures() {
   const bible = await loadBible(curVersion());
   if (!S.sc) S.sc = { book: 42, chapter: 3, vStart: 16, vEnd: null };
   const sc = S.sc;
+  // single click shows that version's verses; double-click sends the selected verses live in that version
   const verList = h('div', { class: 'verpane', role: 'listbox', 'aria-label': 'Bible versions' });
   const drawVersions = () => verList.replaceChildren(...S.bibleList.map(b => {
     const on = b.id === curVersion();
-    return h('div', { class: 'ver' + (on ? ' sel' : ''), tabindex: 0, role: 'option', 'aria-selected': String(on), title: b.name,
-      onclick: () => { if (!on) changeVersion(b.id); }, onkeydown: e => { if (e.key === 'Enter' && !on) changeVersion(b.id); } },
+    return h('div', { class: 'ver' + (on ? ' sel' : ''), tabindex: 0, role: 'option', 'aria-selected': String(on), title: b.name + ' (double-click to send it live)',
+      onclick: () => browseVersion(b.id),
+      ondblclick: () => applyVersion(b.id),
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); applyVersion(b.id); } } },
       h('b', { text: b.id }), h('small', { text: b.name }));
   }));
   drawVersions();
+  /** single click: show the chosen version's verses in the browser; nothing goes live */
+  async function browseVersion(id) {
+    if (id === curVersion()) return;
+    await loadBible(id); await saveSettings({ scripture: { version: id } });
+    renderScriptures();
+  }
+  /** double-click: send the selected verses live in that version (or re-send the live scripture in it) */
+  async function applyVersion(id) {
+    if (sc.vStart) { await loadBible(id); await saveSettings({ scripture: { version: id } }); activate(scriptItem(curRef(), id)); renderScriptures(); }
+    else await changeVersion(id);
+  }
   const input = h('input', { type: 'text', placeholder: 'Reference (Jn 3:16-18) or words to find\u2026', 'aria-label': 'Scripture reference or search words' });
   const bsel = h('select', { 'aria-label': 'Book', onchange: e => { sc.book = +e.target.value; sc.chapter = 1; sc.vStart = sc.vEnd = null; drawChapter(); } }, ...BOOKS.map(b => h('option', { value: b.id, text: b.name })));
   const csel = h('select', { 'aria-label': 'Chapter', onchange: e => { sc.chapter = +e.target.value; sc.vStart = sc.vEnd = null; drawVerses(); } });
@@ -904,8 +924,6 @@ async function init() {
   if (!S.bibleList.some(b => b.id === curVersion()) && S.bibleList.length) await saveSettings({ scripture: { version: S.bibleList[0].id } });
   await loadBible(curVersion());
   S.announcements.forEach(VFSlides.annData);
-  S.monitor = new Stage($('#monitor'), { muted: true });
-  S.monitor.render({ black: true, transition: { effect: 'cut', duration: 0 } }, false);
 
   $('#selFx').replaceChildren(...Object.entries(EFFECT_LABELS).map(([k, l]) => h('option', { value: k, text: l })));
   $('#selFx').value = S.settings.transition.effect;
@@ -916,10 +934,10 @@ async function init() {
   $('#btnVoice').onclick = toggleVoice; $('#btnBg').onclick = chooseBackground;
   $('#btnGoLive').onclick = () => goLive(S.preview.slides, S.preview.item, S.previewSel || 0);
   $('#btnTheme').onclick = async () => { const next = Theme.current() === 'dark' ? 'light' : 'dark'; Theme.apply(next); await saveSettings({ ui: { theme: next } }); };
-  $('#btnPrevView').onclick = () => viewMenuAt($('#btnPrevView')); $('#btnLiveView').onclick = () => viewMenuAt($('#btnLiveView'));
-  wireSizeSlider('#thumbPrev'); wireSizeSlider('#thumbLive'); syncViewControls();
+  $('#btnPrevView').onclick = () => viewMenuAt($('#btnPrevView'), 'prev'); $('#btnLiveView').onclick = () => viewMenuAt($('#btnLiveView'), 'live');
+  wireSizeSlider('prev'); wireSizeSlider('live'); syncViewControls();
   $('#prevGrid').addEventListener('keydown', e => {
-    const n = S.preview.slides.length, i = S.previewSel || 0, cols = gridCols($('#prevGrid'));
+    const n = S.preview.slides.length, i = S.previewSel || 0, cols = gridCols('prev');
     const mv = { ArrowDown: cols, ArrowUp: -cols, ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (mv !== undefined && n) { e.preventDefault(); e.stopPropagation(); selectSlide(Math.max(0, Math.min(n - 1, i + mv)), true); }
     else if (e.key === 'Enter' && n) { e.preventDefault(); goLive(S.preview.slides, S.preview.item, i); }
