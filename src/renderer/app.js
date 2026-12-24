@@ -27,7 +27,7 @@ const HALLUCINATION = /^(\[.*\]|\(.*\)|thank(s| you)( so much)?( for (watching|l
 const S = {
   settings: null, songs: [], announcements: [], media: [], schedule: [], bibleList: [], bibles: {},
   preview: { item: null, slides: [] }, thumbs: [], liveThumbs: [], schedSel: -1, schedSet: new Set(), schedAnchor: -1,
-  live: { slides: [], index: -1, item: null, itemId: null, title: '', logo: false, black: false, clear: false, resolved: null },
+  live: { slides: [], index: -1, item: null, itemId: null, title: '', logo: false, black: true, clear: false, resolved: null },
   sel: { song: null, ann: null, media: null }, tab: 'songs',
   follower: null, vtext: '', listening: false, lastFire: { key: '', at: 0 }, indexes: {}, sc: null
 };
@@ -374,9 +374,15 @@ function pushLive(animate = true) {
   const L = S.live, cur = L.slides[L.index];
   L.resolved = cur ? VFSlides.resolve(cur, ctx) : null;
   vf.send('output:state', makeState());
-  $('#liveInfo').textContent = L.black ? 'Black' : L.logo ? 'Logo' : L.clear ? 'Cleared' : cur ? `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}` : 'Nothing live';
-  ['Logo', 'Black', 'Clear'].forEach(n => $('#btn' + n).setAttribute('aria-pressed', String(!!L[n.toLowerCase()])));
+  $('#liveInfo').textContent = L.black ? 'Live is off' : L.logo ? 'Logo' : L.clear ? 'Cleared' : cur ? `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}` : 'Nothing live';
+  ['Logo', 'Clear'].forEach(n => $('#btn' + n).setAttribute('aria-pressed', String(!!L[n.toLowerCase()])));
+  syncOnAir();
   markLiveThumb(); renderSchedule(); pushRemote();
+}
+/** the Live ON / Live OFF button: ON means the audience output shows the live slide */
+function syncOnAir() {
+  const b = $('#btnOnAir'), on = !S.live.black;
+  b.textContent = on ? 'Live ON' : 'Live OFF'; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
 }
 function step(d) {
   const L = S.live; if (!L.slides.length) return;
@@ -779,7 +785,7 @@ function liveMenu() {
   const L = S.live;
   return [
     { label: 'Next Slide', shortcut: 'Space', disabled: !L.slides.length, action: () => step(1) }, { label: 'Previous Slide', shortcut: '\u2190', disabled: !L.slides.length, action: () => step(-1) }, 'sep',
-    { label: 'Logo', shortcut: 'F2', checked: L.logo, action: () => toggleFlag('logo') }, { label: 'Black', shortcut: 'F3', checked: L.black, action: () => toggleFlag('black') }, { label: 'Clear', shortcut: 'F4', checked: L.clear, action: () => toggleFlag('clear') }, 'sep',
+    { label: 'Logo', shortcut: 'F2', checked: L.logo, action: () => toggleFlag('logo') }, { label: L.black ? 'Turn Live on' : 'Turn Live off', shortcut: 'F3', action: () => toggleFlag('black') }, { label: 'Clear', shortcut: 'F4', checked: L.clear, action: () => toggleFlag('clear') }, 'sep',
     { label: 'Show Reference Only (scripture)', shortcut: 'F8', checked: !!S.settings.scripture.refOnly, action: () => setRefOnly(!S.settings.scripture.refOnly) },
     { label: 'Transition', items: Object.entries(EFFECT_LABELS).map(([k, l]) => ({ label: l, checked: S.settings.transition.effect === k, action: async () => { await saveSettings({ transition: { effect: k } }); $('#selFx').value = k; } })) },
     { label: 'Listen with Voice', shortcut: 'F9', checked: S.listening, action: toggleVoice }, 'sep',
@@ -929,7 +935,7 @@ async function init() {
   $('#selFx').value = S.settings.transition.effect;
   $('#selFx').onchange = e => saveSettings({ transition: { effect: e.target.value } });
   $$('#refToggle button').forEach(b => { b.onclick = () => setRefOnly(b.dataset.ref === '1'); b.classList.toggle('on', (b.dataset.ref === '1') === !!S.settings.scripture.refOnly); });
-  $('#btnLogo').onclick = () => toggleFlag('logo'); $('#btnBlack').onclick = () => toggleFlag('black'); $('#btnClear').onclick = () => toggleFlag('clear');
+  $('#btnLogo').onclick = () => toggleFlag('logo'); $('#btnOnAir').onclick = () => { if (S.live.black && !S.live.slides.length) { setStatus('Nothing is live yet: double-click a slide first.'); return; } toggleFlag('black'); }; $('#btnClear').onclick = () => toggleFlag('clear');
   $('#btnPrev').onclick = () => step(-1); $('#btnNext').onclick = () => step(1);
   $('#btnVoice').onclick = toggleVoice; $('#btnBg').onclick = chooseBackground;
   $('#btnGoLive').onclick = () => goLive(S.preview.slides, S.preview.item, S.previewSel || 0);
@@ -976,7 +982,7 @@ async function init() {
   });
   vf.on('import:progress', p => { const e = $('#importProg'); if (e) e.textContent = `Importing songs\u2026 ${p.i} of ${p.n}`; });
 
-  renderSchedule(); renderLive(); showPreview(null); setTab('songs'); await refreshDisplays(); pushRemote();
+  renderSchedule(); renderLive(); syncOnAir(); showPreview(null); setTab('songs'); await refreshDisplays(); pushRemote();
   vf.invoke('output:open', S.settings.outputDisplay);
   vf.invoke('remote:info').then(i => { $('#statusRemote').textContent = i && i.url ? 'Phone remote: ' + i.url.replace(/\?t=.*/, '') : (i && i.error) || ''; });
   setStatus(`${S.songs.length} songs \u2022 ${S.media.length} media files \u2022 ${S.bibleList.length} Bibles`);
