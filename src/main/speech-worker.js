@@ -9,13 +9,35 @@ let asr = null, busy = false;
 const queue = [];
 const say = m => { try { process.send(m); } catch (e) { /* parent gone */ } };
 
+/** the problems in a cached model folder: an empty or non-model file, a web page or a Git LFS pointer saved instead of the model, or broken JSON */
+function badFiles(dir) {
+  const bad = [];
+  const walk = d => {
+    let list = []; try { list = require('fs').readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const n of list) {
+      const p = require('path').join(d, n.name);
+      if (n.isDirectory()) { walk(p); continue; }
+      const fs = require('fs'), size = fs.statSync(p).size;
+      if (/\.onnx$/i.test(n.name)) {
+        const fd = fs.openSync(p, 'r'), head = Buffer.alloc(40); fs.readSync(fd, head, 0, 40, 0); fs.closeSync(fd);
+        const txt = head.toString('utf8');
+        if (size < 100 * 1024) bad.push(n.name + ' is only ' + size + ' bytes');
+        else if (/^\s*</.test(txt) || txt.startsWith('version https://git-lfs')) bad.push(n.name + ' is a web page, not a model');
+      } else if (/\.json$/i.test(n.name)) {
+        try { JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { bad.push(n.name + ' is not valid JSON'); }
+      }
+    }
+  };
+  walk(dir);
+  return bad;
+}
 async function init({ model, cacheDir }) {
   try {
     say({ t: 'status', state: 'loading', msg: 'Loading speech engine…' });
     const tf = require('@huggingface/transformers');
     tf.env.cacheDir = cacheDir; tf.env.allowLocalModels = true;
     const files = {};
-    asr = await tf.pipeline('automatic-speech-recognition', model, {
+    const make = () => tf.pipeline('automatic-speech-recognition', model, {
       dtype: 'q8',
       progress_callback: p => {
         if (p.file) files[p.file] = p;
@@ -26,6 +48,25 @@ async function init({ model, cacheDir }) {
         }
       }
     });
+    const fs = require('fs'), path = require('path');
+    const dir = path.join(cacheDir, ...model.split('/'));
+    const why = badFiles(dir);
+    if (why.length) {
+      say({ t: 'status', state: 'loading', msg: 'The saved speech model is damaged (' + why[0] + '). Downloading it again…' });
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* nothing to remove */ }
+    }
+    try { asr = await make(); }
+    catch (first) {
+      // a damaged file that slipped through (for example an interrupted download): remove the model and download it once more
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* nothing to remove */ }
+      say({ t: 'status', state: 'loading', msg: 'The speech model could not be loaded (' + (first && first.message || first) + '). Downloading it again…' });
+      try { asr = await make(); }
+      catch (second) {
+        throw new Error('the model could not be downloaded or read (' + (second && second.message || second) + '). '
+          + 'Check that this computer can reach huggingface.co (a firewall, antivirus or proxy can block it). Then press Voice again. '
+          + 'The model folder is ' + dir + '; delete it if it still exists after a failed attempt.');
+      }
+    }
     say({ t: 'status', state: 'ready', msg: 'Listening engine ready' });
     pump();
   } catch (e) {

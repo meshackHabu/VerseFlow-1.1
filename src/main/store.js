@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_SETTINGS = {
+  labels: ['Verse', 'Chorus', 'Pre-Chorus', 'Bridge', 'Tag', 'Intro', 'Interlude', 'Ending'],
   profilePath: '', outputDisplay: 'auto', mediaFolders: [],
   transition: { effect: 'fade', duration: 700, black: 'fade', clear: 'fade', logo: 'fade' },
   scripture: { version: 'KJV', refOnly: false, verseNumbers: true, showReference: true, breakOnVerse: true, refPosition: 'bottom', delimiters: ',.:;' },

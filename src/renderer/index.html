@@ -38,9 +38,6 @@
       <div id="prevGrid" class="slidegrid"></div>
       <div class="empty" id="prevEmpty">Select an item to see its slides. Double-click a slide to send it live.</div>
       <div class="livebar two">
-        <div class="seg" id="refToggle" role="group" aria-label="Scripture display" title="Toggle between the full verse and the reference only (F8)">
-          <button data-ref="0">Full verse</button><button data-ref="1">Reference only</button>
-        </div>
         <select id="selFx" title="Slide transition"></select>
       </div>
       <div id="voiceBox">
@@ -66,6 +63,16 @@
       </div>
       <div id="liveGrid" class="slidegrid"></div>
       <div class="empty" id="liveEmpty">Nothing is live. The slides of the song, verse or announcement that is live appear here; double-click one to show it.</div>
+      <div id="vidctl" class="vidctl" hidden role="group" aria-label="Video controls (for you; not shown on the output)">
+        <button id="vPlay" title="Play or pause the video">&#9654;</button>
+        <button id="vBack" title="Back 10 seconds">&#171; 10s</button>
+        <button id="vFwd" title="Forward 10 seconds">10s &#187;</button>
+        <button id="vRestart" title="Start the video again">&#8634;</button>
+        <input type="range" id="vSeek" min="0" max="1" step="0.1" value="0" aria-label="Video position" title="Video position">
+        <span id="vTime" class="hint">0:00 / 0:00</span>
+        <button id="vMute" title="Mute or unmute the video">Mute</button>
+        <input type="range" id="vVol" min="0" max="1" step="0.05" value="1" aria-label="Volume" title="Volume">
+      </div>
       <div class="livebar">
         <button id="btnPrev" title="Previous slide (&larr;)">&#9664; Prev</button>
         <button id="btnNext" title="Next slide (&rarr; or Space)">Next &#9654;</button>
@@ -91,7 +98,7 @@
 <div id="modal" hidden><div class="sheet" role="dialog" aria-modal="true"><div class="shead"><h3 id="modalTitle"></h3><button id="modalMin" class="winbtn" aria-label="Minimise" title="Minimise">&#8211;</button><button id="modalMax" class="winbtn" aria-label="Maximise" title="Maximise">&#9633;</button><button id="modalClose" class="winbtn" aria-label="Close" title="Close">&times;</button></div><div id="modalBody"></div></div></div>
 
 <template id="tplSettings">
-  <div class="tabs" id="setTabs"><button data-t="general" class="on">Profile &amp; output</button><button data-t="display">Transitions</button><button data-t="scripture">Scripture</button><button data-t="voice">Voice</button><button data-t="ann">Announcements</button><button data-t="themes">Themes</button><button data-t="remote">Phone &amp; OBS</button></div>
+  <div class="tabs" id="setTabs"><button data-t="general" class="on">Profile &amp; output</button><button data-t="display">Transitions</button><button data-t="scripture">Scripture</button><button data-t="voice">Voice</button><button data-t="labels">Song labels</button><button data-t="ann">Announcements</button><button data-t="themes">Themes</button><button data-t="remote">Phone &amp; OBS</button></div>
   <div class="tabpane" data-p="general">
     <h4>EasyWorship profile</h4>
     <p class="hint">Choose a <b>copy</b> of your EasyWorship profile folder (the one containing <code>Databases</code>). It is only read, never changed.</p>
@@ -140,6 +147,12 @@
     <label class="f">Match confidence needed <input type="range" min="0.5" max="0.95" step="0.05" data-key="voice.sensitivity"></label>
     <label class="f">Advance a slide when this much of its last line is heard <input type="range" min="0.4" max="0.95" step="0.05" data-key="voice.endCover"></label>
     <p class="hint">Speech recognition runs on this computer. The speech model is downloaded once; after that no internet is needed.</p>
+  </div>
+  <div class="tabpane" data-p="labels" hidden>
+    <h4>Song labels</h4>
+    <p class="hint">These labels appear in the Insert label menu of the song editor. A line that matches one of them starts a new labelled slide, so add any label your songs use (for example Harmony or Refrain).</p>
+    <div class="labelbox" id="setLabels" aria-label="Song labels"></div>
+    <div class="row"><input type="text" id="setLabelNew" placeholder="New label, e.g. Harmony" aria-label="New label"><button id="setLabelAdd">Add label</button><button id="setLabelReset" class="ghost">Restore the standard labels</button></div>
   </div>
   <div class="tabpane" data-p="ann" hidden>
     <label class="f">Long announcements are shortened to at most this many lines <input type="number" min="1" max="6" data-key="announcements.maxLines"></label>

@@ -30,7 +30,14 @@
 
   /* ---------------------------------------------------------------- song sections and labels */
   const WORDS = 'verse|chorus|pre[- ]?chorus|bridge|tag|intro|outro|ending|refrain|interlude|instrumental|coda|vamp|turnaround|slide|hook|rap|ad[- ]?lib';
-  const LABEL_RE = new RegExp('^(?:(?:' + WORDS + ')\\s*\\d{0,2}[a-z]?|(?:v|c|b|pc)\\d{1,2})\\s*(?:\\[[^\\]]{0,12}\\]|\\(\\s*x?\\d{1,2}\\s*x?\\s*\\))?\\s*:?$', 'i');
+  /** the label pattern: the built-in words plus the labels the user added in Settings */
+  const buildLabelRe = extra => {
+    const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ -]+/g, '[ -]?');
+    const words = [WORDS].concat((extra || []).filter(Boolean).map(esc)).join('|');
+    return new RegExp('^(?:(?:' + words + ')\\s*\\d{0,2}[a-z]?|(?:v|c|b|pc)\\d{1,2})\\s*(?:\\[[^\\]]{0,12}\\]|\\(\\s*x?\\d{1,2}\\s*x?\\s*\\))?\\s*:?$', 'i');
+  };
+  let LABEL_RE = buildLabelRe([]);
+  const setCustomLabels = list => { LABEL_RE = buildLabelRe(list); };
   const isLabel = line => line.length <= 28 && LABEL_RE.test(line.trim());
 
   /** "Label\nlines\n\nLabel\nlines" -> [{label, text}]. A block that is only a label (e.g. "CHORUS [x2]") has empty text. */
@@ -186,12 +193,12 @@
 
   /* ---------------------------------------------------------------- media + timers */
   function mediaSlide(m, ctx) {
-    const bg = { kind: m.type === 'video' ? 'video' : 'image', value: m.path, fit: m.type === 'video' || !ctx.settings.kenBurns ? 'contain' : 'cover', motion: m.type === 'image' && ctx.settings.kenBurns ? 'kenburns' : null, loop: false, muted: false };
+    const bg = { kind: m.type === 'video' ? 'video' : 'image', value: m.path, fit: m.type === 'video' || !ctx.settings.kenBurns ? 'contain' : 'cover', motion: m.type === 'image' && ctx.settings.kenBurns && !(m.view && m.view.mode === 'zoom') ? 'kenburns' : null, loop: false, muted: false, view: m.view || null };
     return { kind: 'media', type: 'media', text: '', label: m.name || m.path.split(/[\\/]/).pop(), bg };
   }
   function countdownSlide(item, ctx, bg) {
     const s = template(ctx, 'announcement', bg);
-    Object.assign(s, { kind: 'countdown', text: item.label || '', label: item.title, seconds: Math.round((item.minutes || 5) * 60), fontSize: 280 });
+    Object.assign(s, { kind: 'countdown', text: item.label || '', label: item.title, seconds: Math.round((item.minutes || 5) * 60), fontSize: 280, dir: item.dir === 'up' ? 'up' : 'down', message: null });
     s.font.align = 'center'; return applyFmt(s, item.fmt);
   }
 
@@ -209,14 +216,14 @@
   /** final, display-ready copy of a slide for the current global toggles */
   function resolve(slide, ctx) {
     if (!slide) return null;
-    if (slide.kind === 'countdown') { const c = clone(slide); c.end = (slide.end || Date.now() + slide.seconds * 1000); return c; }
+    if (slide.kind === 'countdown') { const c = clone(slide); if (slide.dir === 'up') c.start = slide.start || Date.now(); else c.end = slide.end || Date.now() + slide.seconds * 1000; return c; }
     if (slide.kind !== 'text') return slide;
     if (slide.type === 'scripture' && ctx.settings.scripture.refOnly && slide.refPlain) return layoutSlide(referenceOnly(slide));
     return slide;
   }
   root.VFSlides = {
     buildItem, songSlides, scriptureSlides, announcementSlides, resolve, template, applyFmt,
-    parseSections, sectionsToText, songSections, labelType, labelColor, isLabel, annData,
+    parseSections, sectionsToText, songSections, labelType, labelColor, isLabel, setCustomLabels, annData,
     parseLyrics: parseSections                      // kept for older callers
   };
 })(self);

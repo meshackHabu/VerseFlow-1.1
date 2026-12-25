@@ -102,6 +102,14 @@
       if (state.logo) return 'logo' + (state.logoMedia ? '|' + state.logoMedia.value : '');
       const b = state.slide && state.slide.bg; return b ? [b.kind, b.value, b.fit, b.motion].join('|') : 'none';
     }
+    /** how a picture or video fills the screen: b.view = {mode: fill|fit|stretch|zoom, zoom, fx, fy} (fx, fy = focus point, %) */
+    _applyView(node, b) {
+      const v = b.view || {}, mode = v.mode || (b.fit === 'contain' ? 'fit' : 'fill');
+      const fx = v.fx == null ? 50 : v.fx, fy = v.fy == null ? 50 : v.fy, at = fx + '% ' + fy + '%';
+      node.style.objectFit = mode === 'fit' ? 'contain' : mode === 'stretch' ? 'fill' : 'cover';
+      node.style.objectPosition = at; node.style.transformOrigin = at;
+      node.style.transform = mode === 'zoom' ? 'scale(' + (v.zoom || 1.3) + ')' : '';
+    }
     _bg(state) {
       const el = document.createElement('div'); el.className = 'vf-bg';
       const o = this.opts, b = state.black ? { kind: 'color', value: '#000' } : state.logo ? { kind: 'color', value: state.logoBg || '#000' } : (state.slide && state.slide.bg) || { kind: 'color', value: '#000' };
@@ -109,11 +117,11 @@
       if (b.kind === 'color' || b.kind === 'gradient') el.style.background = b.value;
       else if (b.kind === 'image') {
         el.classList.add(b.fit === 'contain' ? 'contain' : 'cover'); el.style.background = '#000';
-        const img = document.createElement('img'); img.src = o.resolveUrl(b.value); img.alt = ''; if (b.motion === 'kenburns' && !o.still) img.className = 'vf-kb';
+        const img = document.createElement('img'); img.src = o.resolveUrl(b.value); img.alt = ''; this._applyView(img, b); if (b.motion === 'kenburns' && !o.still && !(b.view && b.view.mode === 'zoom')) img.className = 'vf-kb';
         img.onerror = () => o.onError && o.onError('Image not found: ' + b.value); el.appendChild(img);
       } else if (b.kind === 'video') {
         el.classList.add(b.fit === 'cover' ? 'cover' : 'contain'); el.style.background = '#000';
-        const v = document.createElement('video'); v.src = o.resolveUrl(b.value) + (o.still ? '#t=0.6' : '');
+        const v = document.createElement('video'); v.src = o.resolveUrl(b.value) + (o.still ? '#t=0.6' : ''); this._applyView(v, b);
         v.muted = o.muted || !!b.muted; v.loop = !!b.loop; v.playsInline = true; v.preload = o.still ? 'metadata' : 'auto';
         if (!o.still) v.autoplay = true;
         v.onerror = () => o.onError && o.onError('Video could not be played: ' + b.value); el.appendChild(v);
@@ -140,10 +148,17 @@
       let size = s.fontSize || f.size;
       if (s.kind === 'countdown') {
         body.className = 'vf-count'; size = s.fontSize || 260;
-        const t = document.createElement('div'); t.style.cssText = 'text-align:center'; wrap.appendChild(t);
-        const tick = () => { const left = Math.max(0, Math.round((s.end - Date.now()) / 1000)); t.textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0'); };
+        const wrapTop = document.createElement('div'); wrapTop.style.cssText = 'text-align:center';
+        // the title (the caption) stays as it is; a message sent during the count appears under it
+        if (s.text) { const cap = document.createElement('div'); cap.textContent = s.text; applyFont(cap, f, 84); cap.style.fontWeight = '700'; cap.style.textAlign = 'center'; cap.style.whiteSpace = 'pre-line'; wrapTop.appendChild(cap); }
+        if (s.message) { const msg = document.createElement('div'); msg.textContent = s.message; applyFont(msg, f, 56); msg.style.textAlign = 'center'; msg.style.whiteSpace = 'pre-line'; msg.style.color = '#f2d98b'; msg.style.marginTop = '0.2em'; wrapTop.appendChild(msg); }
+        const t = document.createElement('div'); t.style.cssText = 'text-align:center';
+        wrap.appendChild(wrapTop); wrap.appendChild(t);
+        const tick = () => {
+          const left = s.dir === 'up' ? Math.max(0, Math.floor((Date.now() - (s.start || Date.now())) / 1000)) : Math.max(0, Math.round((s.end - Date.now()) / 1000));
+          t.textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+        };
         tick(); applyFont(t, f, size); t.className = 'vf-count'; state._timer = setInterval(tick, 250);
-        if (s.text) { const cap = document.createElement('div'); cap.textContent = s.text; applyFont(cap, f, 70); cap.style.textAlign = 'center'; wrap.insertBefore(cap, t); }
       } else {
         body.className = 'vf-body';
         if (s.verseNum) { const sup = document.createElement('sup'); sup.className = 'vn'; sup.textContent = s.verseNum; body.append(sup); }

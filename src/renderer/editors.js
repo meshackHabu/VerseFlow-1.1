@@ -1,12 +1,37 @@
 /* Slide editors: songs (a labelled heading per slide) and announcement sets (a titled slide per announcement). */
 'use strict';
 
-const LABEL_PRESETS = ['Verse', 'Chorus', 'Pre-Chorus', 'Bridge', 'Tag', 'Intro', 'Interlude', 'Ending'];
+const DEFAULT_LABELS = ['Verse', 'Chorus', 'Pre-Chorus', 'Bridge', 'Tag', 'Intro', 'Interlude', 'Ending'];
+/** the label choices: the ones in Settings (Song labels) */
+const labelPresets = () => (S.settings && Array.isArray(S.settings.labels) && S.settings.labels.length ? S.settings.labels : DEFAULT_LABELS);
 function ensureLabelList() {
   if (document.getElementById('labelOpts')) return;
   const dl = document.createElement('datalist'); dl.id = 'labelOpts';
-  ['Verse 1', 'Verse 2', 'Verse 3', 'Verse 4', 'Chorus', 'Chorus [x2]', 'Pre-Chorus', 'Bridge', 'Bridge [x2]', 'Tag', 'Intro', 'Interlude', 'Ending'].forEach(v => { const o = document.createElement('option'); o.value = v; dl.append(o); });
+  ['Verse 1', 'Verse 2', 'Verse 3', 'Verse 4', 'Chorus', 'Chorus [x2]', 'Bridge', 'Bridge [x2]', ...labelPresets()].forEach(v => { const o = document.createElement('option'); o.value = v; dl.append(o); });
   document.body.append(dl);
+}
+
+/* ---------------------------------------------------------------- label colours */
+/** a highlight colour that is always the same for the same label name, so each label stands out */
+function labelBg(name) {
+  // FNV-1a, then a final mix so names that differ by one character still get clearly different colours
+  let x = 2166136261; for (const ch of String(name).toLowerCase()) x = Math.imul(x ^ ch.charCodeAt(0), 16777619) >>> 0;
+  x ^= x >>> 16; x = Math.imul(x, 0x85ebca6b) >>> 0; x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35) >>> 0; x ^= x >>> 16;
+  return 'hsla(' + ((x >>> 0) % 360) + ', 70%, 55%, 0.5)';
+}
+/** the text box's lines with each label line marked in its own colour (drawn behind the transparent text box) */
+function labelHighlightHTML(text) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let out = '', atBlockStart = true;
+  text.split('\n').forEach(ln => {
+    const t = ln.trim();
+    if (!t) { atBlockStart = true; out += '\n'; return; }
+    const sec = atBlockStart ? VFSlides.parseSections(t + '\nx')[0] : null;
+    const isLabel = !!sec && sec.label === t;
+    atBlockStart = false;
+    out += isLabel ? '<mark style="background:' + labelBg(t) + '">' + esc(ln) + '</mark>\n' : esc(ln) + '\n';
+  });
+  return out + ' ';
 }
 
 /* ---------------------------------------------------------------- text formatting (every editor) */
@@ -63,6 +88,13 @@ function createSlideEditor(o) {
 
   function move(i, d) { const j = i + d; if (j < 0 || j >= cards.length) return; [cards[i], cards[j]] = [cards[j], cards[i]]; draw(j); changed(j); }
   function remove(i) { if (cards.length > 1 || cards[0].text || heading(cards[0])) { cards.splice(i, 1); if (!cards.length) cards.push(blank()); draw(Math.min(i, cards.length - 1)); changed(cur); } }
+  function splitAt(i, pos) {
+    const c = cards[i]; if (!c) return;
+    const before = c.text.slice(0, pos).replace(/\s+$/, ''), after = c.text.slice(pos).replace(/^\s*\n/, '');
+    c.text = before;
+    const nc = blank(); nc.text = after; if (c.fmt) nc.fmt = Object.assign({}, c.fmt);
+    cards.splice(i + 1, 0, nc); draw(i + 1, true); changed(i + 1);
+  }
   function dup(i) { cards.splice(i + 1, 0, Object.assign({}, cards[i])); draw(i + 1); changed(i + 1); }
   const blank = () => (kind === 'song' ? { label: '', text: '' } : { title: '', text: '', summary: '', useSummary: false });
   function add(label, after) {
@@ -86,7 +118,8 @@ function createSlideEditor(o) {
       const card = h('div', { class: 'scard' + (i === cur ? ' cur' : '') }, bar, ta);
       head.oninput = () => { if (kind === 'song') c.label = head.value; else c.title = head.value; bar.style.background = color(c); changed(i); };
       ta.oninput = () => { c.text = ta.value; changed(i); };
-      ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); add('', i); } };
+      // Ctrl+Enter: the line(s) after the cursor move to a new slide (placing the cursor in a line splits there)
+      ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); splitAt(i, ta.selectionStart); } };
       card.addEventListener('focusin', () => { if (cur !== i) select(i); });
       card.addEventListener('mousedown', () => { if (cur !== i) select(i); });
       if (kind === 'ann') {
@@ -136,7 +169,18 @@ function openSongEditor(song, onSaved) {
   };
   const pv = h('div', { class: 'pv' }), stage = new Stage(pv, { still: true, muted: true }), pvInfo = h('p', { class: 'hint' });
   let textMode = false;
-  const asText = h('textarea', { rows: 16, spellcheck: 'false', 'aria-label': 'All lyrics as text' }); asText.hidden = true;
+  const asText = h('textarea', { class: 'tatext', rows: 16, spellcheck: 'false', 'aria-label': 'All lyrics as text' });
+  const taHl = h('div', { class: 'tahl', 'aria-hidden': 'true' });
+  const taWrap = h('div', { class: 'tawrap' }, taHl, asText); taWrap.hidden = true;
+  const paintHl = () => { taHl.innerHTML = labelHighlightHTML(asText.value); taHl.scrollTop = asText.scrollTop; };
+  asText.onscroll = () => { taHl.scrollTop = asText.scrollTop; };
+  asText.onkeydown = e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {   // Ctrl+Enter: the lines after the cursor start a new slide
+      e.preventDefault(); const pos = asText.selectionStart;
+      asText.value = asText.value.slice(0, pos).replace(/\s+$/, '') + '\n\n' + asText.value.slice(asText.selectionEnd).replace(/^\s*\n/, '');
+      asText.setSelectionRange(pos + 2, pos + 2); drawLabels(); showPv(); paintHl();
+    }
+  };
   const textIdx = () => (asText.value.slice(0, asText.selectionStart).match(/\n[ \t]*\n+/g) || []).length;
   /** the lyrics box as slides; keeps each slide's formatting by position */
   const textDraft = () => { const old = ed.get(); return VFSlides.parseSections(asText.value).map((s, i) => (old[i] && old[i].fmt ? Object.assign(s, { fmt: old[i].fmt }) : s)); };
@@ -151,14 +195,14 @@ function openSongEditor(song, onSaved) {
   }, 120);
   const ed = createSlideEditor({ kind: 'song', slides: raw.length ? raw : [{ label: 'Verse 1', text: '' }], onChange: showPv, onSelect: showPv,
     curIdx: () => (textMode ? (syncFromText(), textIdx()) : undefined) });
-  const addBtn = h('button', { text: 'Add slide \u25be', onclick: e => { const r = e.currentTarget.getBoundingClientRect(); ContextMenu.show(r.left, r.bottom + 2, [...LABEL_PRESETS.map(p => ({ label: p, action: () => ed.add(p) })), 'sep', { label: 'Blank slide', action: () => ed.add('') }]); } });
+  const addBtn = h('button', { text: 'Add slide \u25be', onclick: e => { const r = e.currentTarget.getBoundingClientRect(); ContextMenu.show(r.left, r.bottom + 2, [...labelPresets().map(p => ({ label: p, action: () => ed.add(p) })), 'sep', { label: 'Blank slide', action: () => ed.add('') }]); } });
 
   // Labels: the text box shows each slide's label as its own line; the list beside it shows which slides have one
   const blockStarts = () => { const st = [0], re = /\n[ \t]*\n+/g; let m; while ((m = re.exec(asText.value))) st.push(m.index + m[0].length); return st; };
   const labelsBox = h('div', { class: 'labelbox', 'aria-label': 'Slides and their labels' });
   const drawLabels = () => {
     const blocks = VFSlides.parseSections(asText.value);
-    labelsBox.replaceChildren(...blocks.map((b, i) => h('button', { type: 'button', class: 'lbl' + (b.label ? '' : ' none'), title: 'Jump to this slide', onclick: () => jumpTo(i) },
+    labelsBox.replaceChildren(...blocks.map((b, i) => h('button', { type: 'button', class: 'lbl' + (b.label ? '' : ' none'), title: 'Jump to this slide', style: b.label ? 'background:' + labelBg(b.label) : '', onclick: () => jumpTo(i) },
       h('b', { text: String(i + 1) }), h('span', { text: b.label || '(no label)' }))));
   };
   const jumpTo = i => {
@@ -181,7 +225,7 @@ function openSongEditor(song, onSaved) {
   };
   const labelBtn = h('button', { text: 'Insert label \u25be', title: 'Put a label such as Verse, Chorus or Bridge at the cursor', onclick: e => {
     const r = e.currentTarget.getBoundingClientRect();
-    ContextMenu.show(r.left, r.bottom + 2, [...LABEL_PRESETS.map(p => ({ label: p, action: () => insertLabel(nextLabelFor(p)) }))]);
+    ContextMenu.show(r.left, r.bottom + 2, [...labelPresets().map(p => ({ label: p, action: () => insertLabel(nextLabelFor(p)) }))]);
   } });
 
   const setMode = on => {
@@ -189,12 +233,12 @@ function openSongEditor(song, onSaved) {
     if (on) asText.value = VFSlides.sectionsToText(ed.get());   // slides -> text
     else ed.set(textDraft());                                    // text -> slides
     textMode = on;
-    asText.hidden = !on; ed.el.hidden = on; addBtn.hidden = on; labelBtn.hidden = !on; labelsBox.hidden = !on;
+    taWrap.hidden = !on; ed.el.hidden = on; addBtn.hidden = on; labelBtn.hidden = !on; labelsBox.hidden = !on; paintHl();
     modeBtn.classList.toggle('on', on); modeBtn.setAttribute('aria-pressed', String(on));
     drawLabels(); showPv();
   };
   const modeBtn = h('button', { text: 'Edit as text', title: 'Edit all the lyrics in one box. A line such as "Chorus" starts a labelled slide; a blank line starts the next slide. Click again to edit the slides one by one.', onclick: () => setMode(!textMode) });
-  asText.oninput = debounce(() => { drawLabels(); showPv(); }, 150);
+  asText.oninput = debounce(() => { drawLabels(); showPv(); paintHl(); }, 150);
   asText.onclick = asText.onkeyup = () => ed.syncFmt(textIdx());
 
   // Author, copyright and CCLI number are optional: hidden until asked for
@@ -214,8 +258,8 @@ function openSongEditor(song, onSaved) {
   const body = h('div', { class: 'editor' },
     h('div', { class: 'left' },
       h('label', { class: 'f' }, 'Title', f.title), detailsToggle, details,
-      h('div', { class: 'row' }, modeBtn, addBtn, labelBtn, h('span', { class: 'hint', text: 'Ctrl+Enter adds a slide below.' })),
-      ed.fmtBar, ed.el, asText, labelsBox,
+      h('div', { class: 'row' }, modeBtn, addBtn, labelBtn, h('span', { class: 'hint', text: 'Ctrl+Enter splits the slide at the cursor.' })),
+      ed.fmtBar, ed.el, taWrap, labelsBox,
       h('div', { class: 'row' }, h('button', { class: 'primary', text: 'Save', onclick: save }), h('button', { text: 'Cancel', onclick: closeModal }))),
     h('div', { class: 'right' }, h('b', { text: 'Preview of the selected slide' }), pv, pvInfo));
   modalOnClose = () => { stage.destroy(); modalOnClose = null; };

@@ -179,6 +179,9 @@ function registerIpc() {
     if (remote) remote.update({ output: state });
   });
   ipcMain.on('output:ready', () => { if (lastOutput) send(outWin, 'output:state', lastOutput); });
+  // the video controls in the Live section drive the output window; its position and length come back to the main window
+  ipcMain.on('output:video-cmd', (e, c) => send(outWin, 'output:video-cmd', c));
+  ipcMain.on('output:video-state', (e, st) => send(mainWin, 'output:video-state', st));
   ipcMain.on('remote:status', (e, status) => { if (remote) remote.update({ status }); });
 }
 

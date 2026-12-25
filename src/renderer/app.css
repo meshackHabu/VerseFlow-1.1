@@ -96,6 +96,7 @@ textarea { width: 100%; resize: vertical; }
 #resBody { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .rbar { display: flex; gap: 8px; padding: 8px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); background: var(--panel2); }
 .rbar input[type=search], .rbar input[type=text] { flex: 1; min-width: 12em; }
+.rbar .refentry input { flex: 0 0 auto; min-width: 0; }   /* the reference fields keep their own widths */
 .rsplit { display: flex; min-height: 0; flex: 1; } .rsplit > .list, .rsplit > .lcol { flex: 0 0 var(--rs-left, 560px); min-width: 160px; } .rsplit > .pane2 { flex: 1 1 0; min-width: 160px; }
 .rsplit .splitter.v { flex: 0 0 6px; }
 .list { overflow: auto; min-height: 0; flex: 1; } .list table { width: 100%; border-collapse: collapse; }
@@ -139,7 +140,17 @@ textarea { width: 100%; resize: vertical; }
 /* slide editor (songs and announcements) */
 .editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 42%); gap: 14px; min-height: 0; }
 .editor .left { display: flex; flex-direction: column; gap: 10px; min-height: 0; } .editor .right { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 0; align-self: start; }
-.cards { display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow: auto; padding-right: 4px; }
+/* the editor fills its window; the left column and the slide list scroll inside it */
+.sheet.wide .editor { height: 100%; }
+.sheet.wide #modalBody { overflow: hidden; }
+.editor .left { overflow: hidden; }
+.cards { display: flex; flex-direction: column; gap: 10px; flex: 1 1 0; min-height: 120px; max-height: none; overflow-y: scroll; padding-right: 4px; }
+.cards > * { flex: 0 0 auto; }   /* each slide card keeps its height; the list scrolls instead of squeezing them */
+.tawrap { position: relative; flex: 1 1 auto; min-height: 200px; display: flex; }
+.tawrap > textarea, .tawrap > .tahl { font: 14px/1.5 var(--ui); padding: 8px 10px; margin: 0; border: 1px solid var(--line); border-radius: 4px; box-sizing: border-box; width: 100%; white-space: pre-wrap; overflow-wrap: break-word; }
+.tawrap > .tahl { position: absolute; inset: 0; overflow: hidden; color: var(--text); background: var(--panel2); pointer-events: none; }
+.tawrap > .tahl mark { color: var(--text); border-radius: 3px; }
+.tawrap > textarea.tatext { position: relative; flex: 1; background: transparent; color: transparent; caret-color: var(--text); resize: none; }
 .scard { border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--panel); } .scard.cur { box-shadow: 0 0 0 2px var(--accent); }
 .scard .sh { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 8px; color: #fff; }
 .scard .sh .no { font-size: 12px; opacity: .8; min-width: 1.4em; }
@@ -193,3 +204,24 @@ textarea { width: 100%; resize: vertical; }
 .labelbox .lbl { display: flex; gap: 4px; align-items: center; padding: 2px 6px; font-size: 12px; }
 .labelbox .lbl.none { opacity: .6; font-style: italic; }
 .details { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid var(--line); }
+
+/* ---- scripture reference entry: Book, Chapter, Verse with suggestions ---- */
+.refentry { position: relative; display: flex; gap: 5px; align-items: center; flex: 0 0 auto; }
+.refentry .refbook { width: 16em; }   /* the longest book name, e.g. Song of Solomon or 1 Chronicles */
+.refentry .refnum { width: 4.8em; }   /* room for four digits */
+.refsuggest { position: absolute; top: calc(100% + 2px); left: 0; min-width: 14em; max-height: 260px; overflow-y: scroll; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; z-index: 30; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.refsuggest .opt { padding: 4px 10px; cursor: pointer; }
+.refsuggest .opt.on { background: var(--accent); color: #fff; }
+
+/* ---- video controls in the Live section (never drawn on the output) ---- */
+.vidctl { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 6px; border-top: 1px solid var(--line); }
+.vidctl input[type=range] { flex: 1 1 120px; min-width: 90px; }
+.vidctl #vVol { flex: 0 1 90px; }
+.vidctl #vTime { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timer-row textarea { flex: 1 1 260px; min-width: 200px; min-height: 2.6em; resize: vertical; font-family: var(--ui); }
+
+/* ---- text selection: only inside editors and text boxes; clicking or double-clicking elsewhere does not select ---- */
+body { -webkit-user-select: none; user-select: none; }
+input, textarea, select, [contenteditable], .sheet, .sheet *, .selectable, .selectable * { -webkit-user-select: text; user-select: text; }
+select, button { -webkit-user-select: none; user-select: none; }
+.sheet button, .sheet select { -webkit-user-select: none; user-select: none; }

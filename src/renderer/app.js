@@ -73,8 +73,11 @@ function closeModal() { $('#modal').hidden = true; $('#modalBody').replaceChildr
 /* ---------------------------------------------------------------- items */
 const songItem = s => ({ id: uid(), type: 'song', title: s.title, songId: s.id });
 const annItem = a => ({ id: uid(), type: 'announcement', title: a.title || 'Announcement', annId: a.id });
-const mediaItem = m => ({ id: uid(), type: 'media', title: m.name, media: { path: m.path, type: m.type, name: m.name } });
-const timerItem = (minutes, label, fmt) => ({ id: uid(), type: 'countdown', title: `Countdown ${minutes} min` + (label ? ' \u2013 ' + label : ''), minutes, label, fmt: fmt && Object.keys(fmt).length ? Object.assign({}, fmt) : undefined });
+const mediaItem = m => ({ id: uid(), type: 'media', title: m.name, media: { path: m.path, type: m.type, name: m.name, view: m.view || null } });
+const timerItem = (minutes, label, fmt, dir) => {
+  const up = dir === 'up', name = up ? 'Count up' : `Countdown ${minutes} min`;
+  return { id: uid(), type: 'countdown', dir: up ? 'up' : 'down', title: name + (label ? ' \u2013 ' + label.replace(/\s+/g, ' ').trim() : ''), minutes, label, fmt: fmt && Object.keys(fmt).length ? Object.assign({}, fmt) : undefined };
+};
 const scriptItem = (ref, version) => ({ id: uid(), type: 'scripture', title: formatRef(ref, version), ref, version });
 const TYPE_BADGE = { song: '\u266a', scripture: 'B', announcement: '!', media: '\u25a3', countdown: '\u23f1' };
 
@@ -332,10 +335,11 @@ function fillSlideGrid(which, slides, stages, { onPick, onClick, onGo, menuFor }
       : s.midClause ? h('span', { class: 'warn w', title: 'No comma, full stop, colon or semicolon was available here, so this break is between words', text: '\u2026' }) : null;
     let row;
     if (ledger) {
+      const v = VFSlides.resolve(s, ctx);   // the text as the output shows it (the reference only, when that is on)
       row = h('div', { class: 'lrow', tabindex: 0, role: 'button', 'aria-label': 'Slide ' + (i + 1) + ' ' + (s.label || '') },
         h('div', { class: 'n', text: i + 1 }),
         h('div', {}, h('div', { class: 'lh', style: 'background:' + VFSlides.labelColor(s) }, h('span', { text: s.label || 'Slide ' + (i + 1) }), warn),
-          h('div', { class: 'lt', text: (s.verseNum ? s.verseNum + ' ' : '') + (s.text || '') })));
+          h('div', { class: 'lt', text: (v.verseNum ? v.verseNum + ' ' : '') + (v.text || '') })));
     } else {
       const tv = h('div', { class: 'tv' });
       row = h('div', { class: 'thumb', tabindex: 0, role: 'button', 'aria-label': 'Slide ' + (i + 1) + ' ' + (s.label || '') },
@@ -398,6 +402,8 @@ function goLive(slides, item, index) {
 }
 function pushLive(animate = true) {
   const L = S.live, cur = L.slides[L.index];
+  // a countdown starts when it goes live; later re-sends (for example a new message) keep the same end time
+  if (cur && cur.kind === 'countdown') { if (cur.dir === 'up') { if (!cur.start) cur.start = Date.now(); } else if (!cur.end) cur.end = Date.now() + cur.seconds * 1000; }
   L.resolved = cur ? VFSlides.resolve(cur, ctx) : null;
   vf.send('output:state', makeState());
   $('#liveInfo').textContent = L.black ? 'Live is off' : L.logo ? 'Logo' : L.clear ? 'Cleared' : cur ? `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}` : 'Nothing live';
@@ -409,6 +415,37 @@ function pushLive(animate = true) {
 function syncOnAir() {
   const b = $('#btnOnAir'), on = !S.live.black;
   b.textContent = on ? 'Live ON' : 'Live OFF'; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+  syncVideoCtl();
+}
+/** the video controls show only while a video is the live slide (they are never drawn on the output) */
+function syncVideoCtl() {
+  const L = S.live, cur = L.slides[L.index];
+  $('#vidctl').hidden = !(cur && cur.bg && cur.bg.kind === 'video' && !L.black && !L.logo && !L.clear);
+}
+const fmtTime = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+let vDrag = false;
+/** the position, length and state the output window reports for the video on screen */
+function videoStatus(st) {
+  if (!st || !st.has) return;
+  $('#vPlay').innerHTML = st.paused ? '&#9654;' : '&#10074;&#10074;'; $('#vPlay').title = st.paused ? 'Play' : 'Pause';
+  const seek = $('#vSeek'); seek.max = st.d || 1; if (!vDrag) seek.value = st.t || 0;
+  $('#vTime').textContent = fmtTime(st.t) + ' / ' + fmtTime(st.d);
+  $('#vMute').textContent = st.muted ? 'Unmute' : 'Mute';
+  if (!vDrag) $('#vVol').value = st.vol == null ? 1 : st.vol;
+}
+function wireVideoCtl() {
+  const vsend = o => vf.send('output:video-cmd', o);
+  $('#vPlay').onclick = () => vsend({ cmd: 'toggle' });
+  $('#vBack').onclick = () => vsend({ cmd: 'skip', s: -10 });
+  $('#vFwd').onclick = () => vsend({ cmd: 'skip', s: 10 });
+  $('#vRestart').onclick = () => vsend({ cmd: 'restart' });
+  $('#vMute').onclick = () => vsend({ cmd: 'mute' });
+  const seek = $('#vSeek');
+  seek.onpointerdown = () => { vDrag = true; };
+  seek.oninput = () => { $('#vTime').textContent = fmtTime(+seek.value) + ' / ' + fmtTime(+seek.max); };
+  seek.onchange = () => { vDrag = false; vsend({ cmd: 'seek', t: +seek.value }); };
+  $('#vVol').oninput = e => vsend({ cmd: 'vol', v: +e.target.value });
+  vf.on('output:video-state', videoStatus);
 }
 function step(d) {
   const L = S.live; if (!L.slides.length) return;
@@ -424,7 +461,7 @@ function toggleFlag(name) {
 }
 async function setRefOnly(on) {
   if (S.sc) S.sc.refPick = null;
-  await saveSettings({ scripture: { refOnly: !!on } });
+  await saveSettings({ scripture: { refOnly: !!on } }); renderLive();
   $$('#refToggle button').forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!on));
   $$('.refseg button').forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === !!on));
   renderPreview(); if (S.live.slides.length) pushLive(true);
@@ -526,18 +563,23 @@ function renderSongs() {
 /* ----- scriptures */
 async function renderScriptures() {
   const bible = await loadBible(curVersion());
-  if (!S.sc) S.sc = { book: 42, chapter: 3, vStart: 16, vEnd: null };
+  if (!S.sc) { const lr = (S.settings.scripture && S.settings.scripture.lastRef) || { book: 0, chapter: 1, verse: 1 }; S.sc = { book: lr.book, chapter: lr.chapter, vStart: lr.verse, vEnd: null }; }
   const sc = S.sc;
-  // single click shows that version's verses; double-click sends the selected verses live in that version
-  const verList = h('div', { class: 'verpane', role: 'listbox', 'aria-label': 'Bible versions' });
-  const drawVersions = () => verList.replaceChildren(...S.bibleList.map(b => {
-    const on = b.id === curVersion();
-    return h('div', { class: 'ver' + (on ? ' sel' : ''), tabindex: 0, role: 'option', 'aria-selected': String(on), title: b.name + ' (double-click to send it live)',
-      onclick: () => browseVersion(b.id),
-      ondblclick: () => applyVersion(b.id),
-      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); applyVersion(b.id); } } },
-      h('b', { text: b.id }), h('small', { text: b.name }));
-  }));
+  // single click shows that version's verses; double-click sends the selected verses live in that version.
+  // The list is one element kept for the session (its rows are only re-highlighted), so the second click of a double-click always lands on a row.
+  if (!S.verEl) S.verEl = h('div', { class: 'verpane', role: 'listbox', 'aria-label': 'Bible versions' });
+  const verList = S.verEl;
+  verList._browse = id => browseVersion(id); verList._apply = id => applyVersion(id);
+  const drawVersions = () => {
+    if (verList._n !== S.bibleList.length) {
+      verList._n = S.bibleList.length;
+      verList.replaceChildren(...S.bibleList.map(b => h('div', { class: 'ver', tabindex: 0, role: 'option', 'data-id': b.id, title: b.name + ' (double-click to send it live)',
+        onclick: () => verList._browse(b.id), ondblclick: () => verList._apply(b.id),
+        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); verList._apply(b.id); } } },
+        h('b', { text: b.id }), h('small', { text: b.name }))));
+    }
+    verList.querySelectorAll('.ver').forEach(el => { const on = el.dataset.id === curVersion(); el.classList.toggle('sel', on); el.setAttribute('aria-selected', String(on)); });
+  };
   drawVersions();
   /** single click: show the chosen version's verses in the browser; nothing goes live */
   async function browseVersion(id) {
@@ -550,7 +592,82 @@ async function renderScriptures() {
     if (sc.vStart) { await loadBible(id); await saveSettings({ scripture: { version: id } }); activate(scriptItem(curRef(), id)); renderScriptures(); }
     else await changeVersion(id);
   }
-  const input = h('input', { type: 'text', placeholder: 'Reference (Jn 3:16-18) or words to find\u2026', 'aria-label': 'Scripture reference or search words' });
+  // Reference entry: Book, Chapter, Verse. The name completes inline with the rest selected (typing replaces it); Tab accepts it and moves on.
+  const bookIn = h('input', { type: 'text', class: 'refpart refbook', 'aria-label': 'Book', autocomplete: 'off', spellcheck: 'false', value: BOOKS[sc.book].name });
+  const chIn = h('input', { type: 'text', class: 'refpart refnum', 'aria-label': 'Chapter', inputmode: 'numeric', autocomplete: 'off', value: String(sc.chapter) });
+  const vIn = h('input', { type: 'text', class: 'refpart refnum', 'aria-label': 'Verse', inputmode: 'numeric', autocomplete: 'off', value: String(sc.vStart || 1) });
+  const entry = h('div', { class: 'refentry' }, bookIn, chIn, vIn);
+  let noComplete = false, saveTimer = null;
+  const bookMatches = t => {
+    t = t.trim().toLowerCase(); if (!t) return [];
+    const exact = [], pre = [], inside = [];
+    for (const b of BOOKS) { const n = b.name.toLowerCase(); if (n === t) exact.push(b); else if (n.startsWith(t) || (b.typed || []).some(x => x && x.startsWith(t))) pre.push(b); else if (n.includes(t)) inside.push(b); }
+    return [...exact, ...pre, ...inside];
+  };
+  /** the book the Book field names: the exact name, or the only book that matches */
+  const bookFromText = () => { const t = bookIn.value.trim().toLowerCase(), m = bookMatches(t); return m.length && (m[0].name.toLowerCase() === t || m.length === 1) ? m[0] : null; };
+  /** the text completes to the chosen name; only the part not typed is selected, so the next key replaces it */
+  const completeInline = (el, full) => {
+    const typed = el.value; if (!full || !full.toLowerCase().startsWith(typed.toLowerCase())) return;
+    if (full.length === typed.length) { if (el.value !== full) el.value = full; return; }   // the same name, typed in other capitals
+    el.value = full; el.setSelectionRange(typed.length, full.length);
+  };
+  /** a number that completes to a valid one: the smallest valid number that starts with what was typed */
+  const completeNumber = (el, max) => {
+    const t = el.value.trim(); if (!/^\d+$/.test(t)) return;
+    const n = +t; if (n >= 1 && n <= max) return;
+    for (let k = 1; k <= max; k++) if (String(k).startsWith(t)) { completeInline(el, String(k)); return; }
+  };
+  const saveLast = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveSettings({ scripture: { lastRef: { book: sc.book, chapter: sc.chapter, verse: sc.vStart || 1 } } }), 400); };
+  /** the fields and the verse list follow the text as it changes */
+  function refresh() {
+    const b = bookFromText();
+    if (b) {
+      if (b.id !== sc.book) {   // a new book starts at chapter 1, verse 1 (some books have one chapter)
+        Object.assign(sc, { book: b.id, chapter: 1, vStart: 1, vEnd: null });
+        chIn.value = '1'; vIn.value = '1'; drawChapter(); saveLast();
+      }
+      const ch = parseInt(chIn.value, 10), chOk = ch >= 1 && ch <= bible.chapterCount(b.id);
+      if (chOk && ch !== sc.chapter) { sc.chapter = ch; sc.vStart = 1; sc.vEnd = null; vIn.value = '1'; drawChapter(); saveLast(); }
+      const m = vIn.value.match(/^\s*(\d+)\s*(?:[-\u2013]\s*(\d+))?\s*$/);
+      if (m && +m[1] >= 1 && +m[1] <= bible.verseCount(sc.book, sc.chapter)) {
+        const vs = +m[1], ve = m[2] ? +m[2] : null;
+        if (sc.vStart !== vs || sc.vEnd !== ve) { sc.vStart = vs; sc.vEnd = ve; apply(); saveLast(); const sel = $('.v.sel', vlist); if (sel) sel.scrollIntoView({ block: 'center' }); }
+      } else if (!vIn.value.trim() && sc.vStart) { sc.vStart = sc.vEnd = null; apply(); }
+      clearTimeout(kwTimer);
+    } else if (bookIn.value.trim()) {
+      clearTimeout(kwTimer); kwTimer = setTimeout(() => keywordSearch(bookIn.value.trim()), 180);
+    }
+  }
+  let kwTimer = null;
+  function keywordSearch(text) {
+    const words = text.toLowerCase().match(/[a-z0-9']+/g) || [], hits = [];
+    outer: for (let b = 0; b < 66; b++) for (let c = 1; c <= bible.chapterCount(b); c++) for (let v = 1; v <= bible.verseCount(b, c); v++) {
+      const tl = bible.verse(b, c, v).toLowerCase();
+      if (words.every(w => tl.includes(w))) { hits.push({ b, c, v, t: bible.verse(b, c, v) }); if (hits.length >= 150) break outer; }
+    }
+    side.replaceChildren(h('b', { text: hits.length ? `${hits.length}${hits.length >= 150 ? '+' : ''} verses contain \u201c${text}\u201d` : `No verse contains \u201c${text}\u201d` }),
+      ...hits.map(x => h('div', { class: 'v', onclick: () => { Object.assign(sc, { book: x.b, chapter: x.c, vStart: x.v, vEnd: null }); drawChapter(); }, ondblclick: () => activate(scriptItem({ book: x.b, chapter: x.c, vStart: x.v, vEnd: null }, curVersion())), text: `${BOOKS[x.b].name} ${x.c}:${x.v}  ${x.t}` })));
+  }
+  // clicking a field selects its text, so the first key typed replaces it
+  [bookIn, chIn, vIn].forEach(f => {
+    f.onfocus = () => f.select();   // selected as the field gains focus (Tab or click), so the first key replaces it
+    f.onmousedown = () => { f._mouse = !(document.activeElement === f); };
+    f.onmouseup = e => { if (f._mouse) { e.preventDefault(); f._mouse = false; f.select(); } };
+  });
+  bookIn.oninput = () => { if (noComplete) noComplete = false; else { const m = bookMatches(bookIn.value)[0]; if (m) completeInline(bookIn, m.name); } refresh(); };
+  chIn.oninput = () => { if (!noComplete) completeNumber(chIn, bible.chapterCount(sc.book)); noComplete = false; refresh(); };
+  vIn.oninput = () => { if (!noComplete) completeNumber(vIn, bible.verseCount(sc.book, sc.chapter)); noComplete = false; refresh(); };
+  [bookIn, chIn, vIn].forEach(f => f.onkeydown = e => {
+    if (e.key === 'Backspace' || e.key === 'Delete') { noComplete = true; return; }
+    if (e.key === 'Tab' && !e.shiftKey) {
+      if (f === bookIn) { e.preventDefault(); const m = bookMatches(bookIn.value)[0]; if (m) bookIn.value = m.name; refresh(); chIn.focus(); }
+      else if (f === chIn) { e.preventDefault(); refresh(); vIn.focus(); }
+      return;
+    }
+    if (e.key === 'Enter') { e.preventDefault(); refresh(); if (sc.vStart) apply(); }
+  });
+  [chIn, vIn].forEach(f => f.onblur = () => { refresh(); });
   const bsel = h('select', { 'aria-label': 'Book', onchange: e => { sc.book = +e.target.value; sc.chapter = 1; sc.vStart = sc.vEnd = null; drawChapter(); } }, ...BOOKS.map(b => h('option', { value: b.id, text: b.name })));
   const csel = h('select', { 'aria-label': 'Chapter', onchange: e => { sc.chapter = +e.target.value; sc.vStart = sc.vEnd = null; drawVerses(); } });
   const vlist = h('div', { class: 'list vlist' }), side = h('div', { class: 'pane2' });
@@ -593,23 +710,11 @@ async function renderScriptures() {
     bsel.value = sc.book;
     csel.replaceChildren(...Array.from({ length: bible.chapterCount(sc.book) }, (_, i) => h('option', { value: i + 1, text: 'Chapter ' + (i + 1) }))); csel.value = sc.chapter; drawVerses();
   }
-  function go() {
-    const text = input.value.trim(); if (!text) return;
-    const r = parseRef(text);
-    if (r && bible.isValid(r)) { Object.assign(sc, { book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd }); drawChapter(); return; }
-    const words = text.toLowerCase().match(/[a-z0-9']+/g) || [], hits = [];
-    outer: for (let b = 0; b < 66; b++) for (let c = 1; c <= bible.chapterCount(b); c++) for (let v = 1; v <= bible.verseCount(b, c); v++) {
-      const t = bible.verse(b, c, v), tl = t.toLowerCase();
-      if (words.every(w => tl.includes(w))) { hits.push({ b, c, v, t }); if (hits.length >= 150) break outer; }
-    }
-    side.replaceChildren(h('b', { text: hits.length ? `${hits.length}${hits.length >= 150 ? '+' : ''} verses contain \u201c${text}\u201d` : `No verse contains \u201c${text}\u201d` }),
-      ...hits.map(x => h('div', { class: 'v', onclick: () => { Object.assign(sc, { book: x.b, chapter: x.c, vStart: x.v, vEnd: null }); drawChapter(); }, ondblclick: () => activate(scriptItem({ book: x.b, chapter: x.c, vStart: x.v, vEnd: null }, curVersion())) }, h('span', { class: 'n', text: BOOKS[x.b].name.replace(/^(\d) /, '$1') + ' ' + x.c + ':' + x.v, style: 'min-width:9em;text-align:left;white-space:nowrap' }), h('span', { text: x.t }))));
-  }
-  input.onkeydown = e => { if (e.key === 'Enter') go(); };
+  const go = () => { refresh(); if (sc.vStart) apply(); };
   ContextMenu.on(vlist, () => verseMenu());
   // double-click Full verse / Reference only: send the selected verses live in that mode
   const sendRef = async ref => { if (!sc.vStart) { setStatus('Select a verse first, then double-click again.'); return; } await setRefOnly(ref); activate(scriptItem(curRef(), curVersion())); };
-  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, input, h('button', { text: 'Find', onclick: go }), bsel, csel, refSeg(sendRef)),
+  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, entry, h('button', { text: 'Find', onclick: go }), bsel, csel, refSeg(sendRef)),
     h('div', { class: 'rsplit' }, verList, Panes.inner('rsVer'), vlist, Panes.inner('rsLeft'), side));
   drawChapter();
 }
@@ -622,12 +727,50 @@ async function addMediaFiles() {
   for (const p of files) if (!S.media.some(m => m.path === p)) S.media.push({ path: p, name: p.split(/[\\/]/).pop(), type: isVideoPath(p) ? 'video' : 'image', source: 'user' });
   S.media.sort(byKey('name')); save('media'); renderMedia();
 }
-const bgOf = m => ({ kind: m.type, value: m.path, fit: 'cover', motion: m.type === 'image' && S.settings.kenBurns ? 'kenburns' : null });
+const bgOf = m => ({ kind: m.type, value: m.path, fit: 'cover', motion: m.type === 'image' && S.settings.kenBurns && !(m.view && m.view.mode === 'zoom') ? 'kenburns' : null, view: m.view || null });
 async function copyToTheme(m, key) { await saveSettings({ themes: { [key]: { bg: bgOf(m) } } }); rebuildAfterSettings(); toast('Used as the ' + key + ' theme background.', 'ok'); }
 async function setLogoMedia(m) { await saveSettings({ logoMedia: m ? { kind: m.type, value: m.path } : null }); if (S.live.logo) pushLive(false); toast(m ? 'Logo background set.' : 'Logo background cleared.', 'ok'); }
+/** Adjust Picture: how the picture fills the screen (fill, fit, stretch or zoom) and where its focus is */
+function openPictureEditor(m) {
+  const v = Object.assign({ mode: 'fill', zoom: 1.3, fx: 50, fy: 50 }, m.view || {});
+  const pv = h('div', { class: 'pv', title: 'Click the picture to choose the part that must stay in view' }), stage = new Stage(pv, { still: true, muted: true }), info = h('p', { class: 'hint' });
+  const showPv = () => {
+    const it = { id: 'preview', type: 'media', title: m.name, media: { path: m.path, type: m.type, name: m.name, view: Object.assign({}, v) } };
+    stage.render({ slide: VFSlides.buildItem(it, ctx)[0], transition: { effect: 'cut', duration: 0 } }, false);
+  };
+  const zoom = h('input', { type: 'range', min: '1', max: '3', step: '0.05', value: v.zoom, 'aria-label': 'Zoom', oninput: e => { v.zoom = +e.target.value; showPv(); } });
+  const zoomRow = h('label', { class: 'f' }, 'Zoom', zoom); zoomRow.hidden = v.mode !== 'zoom';
+  const fx = h('input', { type: 'range', min: '0', max: '100', value: v.fx, 'aria-label': 'Focus left and right', oninput: e => { v.fx = +e.target.value; showPv(); } });
+  const fy = h('input', { type: 'range', min: '0', max: '100', value: v.fy, 'aria-label': 'Focus up and down', oninput: e => { v.fy = +e.target.value; showPv(); } });
+  const mode = h('select', { 'aria-label': 'Fit', onchange: e => { v.mode = e.target.value; zoomRow.hidden = v.mode !== 'zoom'; showPv(); } },
+    ...[['fill', 'Fill \u2013 fills the screen, cropping the edges'], ['fit', 'Fit \u2013 the whole picture, with black edges'], ['stretch', 'Stretch \u2013 fills the screen, changing the shape'], ['zoom', 'Zoom \u2013 enlarges, cropping the edges']].map(([k, l]) => h('option', { value: k, text: l })));
+  mode.value = v.mode;
+  pv.onclick = e => { const r = pv.getBoundingClientRect(); v.fx = Math.round((e.clientX - r.left) / r.width * 100); v.fy = Math.round((e.clientY - r.top) / r.height * 100); fx.value = v.fx; fy.value = v.fy; showPv(); };
+  const saveView = () => {
+    m.view = Object.assign({}, v);
+    const sync = it => { if (it && it.media && it.media.path === m.path) it.media.view = Object.assign({}, v); if (it && it.bg && it.bg.value === m.path) it.bg.view = Object.assign({}, v); };
+    S.schedule.forEach(sync); sync(S.preview.item); sync(S.live.item);
+    save('media'); persistSchedule(); renderMedia();
+    modalOnClose = null; closeModal();
+    if (S.live.item && S.live.item.media && S.live.item.media.path === m.path) rebuildAfterSettings();
+  };
+  const body = h('div', { class: 'editor' },
+    h('div', { class: 'left' },
+      h('div', { class: 'hint', text: m.name }),
+      h('label', { class: 'f' }, 'Fit', mode), zoomRow,
+      h('label', { class: 'f' }, 'Left and right (focus)', fx), h('label', { class: 'f' }, 'Up and down (focus)', fy),
+      h('div', { class: 'row' }, h('button', { class: 'primary', text: 'Save', onclick: saveView }), h('button', { text: 'Cancel', onclick: closeModal }),
+        h('button', { text: 'Reset', title: 'Back to the normal fill', onclick: () => { Object.assign(v, { mode: 'fill', zoom: 1.3, fx: 50, fy: 50 }); mode.value = 'fill'; zoomRow.hidden = true; fx.value = 50; fy.value = 50; showPv(); } }))),
+    h('div', { class: 'right' }, h('b', { text: 'Preview' }), pv, info));
+  modalOnClose = () => { stage.destroy(); modalOnClose = null; };
+  openModal('Adjust picture \u2013 ' + m.name, body, true);
+  info.textContent = 'This is how the picture will look on the screen.';
+  showPv();
+}
 function mediaMenu(m) {
   const items = [];
   if (m) items.push({ label: 'Go Live', shortcut: 'Double-click', action: () => activate(mediaItem(m)) }, { label: 'Add to Schedule', action: () => addToSchedule(mediaItem(m)) }, 'sep',
+    { label: 'Adjust Picture\u2026', action: () => openPictureEditor(m) }, 'sep',
     { label: 'Use as Background of Selected Item', disabled: !S.preview.item || S.preview.item.type === 'media', action: () => { const it = S.preview.item; it.bg = bgOf(m); persistSchedule(); showPreview(it); } },
     { label: 'Copy to Theme', items: [['song', 'Songs'], ['scripture', 'Scriptures'], ['announcement', 'Announcements']].map(([k, l]) => ({ label: l, action: () => copyToTheme(m, k) })) },
     { label: 'Set As Logo Background', action: () => setLogoMedia(m) }, 'sep',
@@ -702,14 +845,41 @@ function renderAnnouncements() {
 }
 
 /* ----- timers */
+/** the next countdown in the schedule after the one on the screen goes live (ready when the current one is done) */
+function nextCountdown() {
+  const cur = S.live.item, idx = cur ? S.schedule.findIndex(x => x.id === cur.id) : -1;
+  const next = S.schedule.slice(idx + 1).find(x => x.type === 'countdown') || S.schedule.find(x => x.type === 'countdown' && (!cur || x.id !== cur.id));
+  if (!next) { setStatus('No other countdown is in the schedule. Add one with "Add to schedule".'); return; }
+  selectSchedule(S.schedule.indexOf(next)); goLive(S.preview.slides, next, 0);
+}
+/** tells the operator when a countdown on the screen has reached zero */
+setInterval(() => {
+  const L = S.live, cur = L.slides && L.slides[L.index];
+  if (cur && cur.kind === 'countdown' && cur.dir !== 'up' && cur.end && Date.now() >= cur.end && !cur._done && !L.black) {
+    cur._done = true; setStatus('Time is up. Press "Next countdown" to start the next one.');
+  }
+}, 500);
+/** the caption on a countdown that is already on the screen: changes the text, the time keeps running */
+function sendTimerMessage(text) {
+  const L = S.live, cur = L.slides[L.index];
+  if (!cur || cur.kind !== 'countdown' || L.black || L.logo || L.clear) { setStatus('No countdown is on the screen right now. Start one first.'); return false; }
+  cur.message = text || null; pushLive(false); setStatus(text ? 'Message shown under the title.' : 'Message removed.'); return true;
+}
 function renderTimers() {
-  const min = h('input', { type: 'number', min: 1, max: 120, value: 5, style: 'width:6em', 'aria-label': 'Minutes' }), label = h('input', { type: 'text', placeholder: 'Caption, e.g. Service starts in', 'aria-label': 'Caption' });
+  const min = h('input', { type: 'number', min: 1, max: 120, value: 5, style: 'width:6em', 'aria-label': 'Minutes' });
+  // the caption can run to several lines (press Enter for a new line)
+  const label = h('textarea', { rows: 2, placeholder: 'Title, e.g. Call to worship, praise and worship, prayer (Enter for a new line)', 'aria-label': 'Title' });
+  const up = h('input', { type: 'checkbox', 'aria-label': 'Count up from zero' });
+  const msg = h('textarea', { rows: 2, placeholder: 'Message for a countdown that is already running (Enter for a new line)', 'aria-label': 'Message during the countdown' });
   let fmt = {};
   const bar = fmtBar(p => { fmt = p === null ? {} : Object.assign({}, fmt, p); bar.sync(fmt); });
-  $('#resBody').replaceChildren(h('div', { class: 'rbar' }, 'Countdown', min, 'minutes', label,
-    h('button', { class: 'primary', text: 'Add to schedule', onclick: () => addToSchedule(timerItem(+min.value || 5, label.value, fmt)) }),
-    h('button', { text: 'Start now', onclick: () => { const it = timerItem(+min.value || 5, label.value, fmt); showPreview(it); goLive(S.preview.slides, it, 0); } })),
+  $('#resBody').replaceChildren(h('div', { class: 'rbar timer-row' }, 'Countdown', min, 'minutes', h('label', { class: 'chk' }, up, 'Count up instead'), label,
+    h('button', { class: 'primary', text: 'Add to schedule', title: 'Adds it to the end of the schedule; countdowns in the schedule run one after another', onclick: () => addToSchedule(timerItem(+min.value || 5, label.value, fmt, up.checked ? 'up' : 'down')) }),
+    h('button', { text: 'Start now', onclick: () => { const it = timerItem(+min.value || 5, label.value, fmt, up.checked ? 'up' : 'down'); showPreview(it); goLive(S.preview.slides, it, 0); } }),
+    h('button', { text: 'Next countdown', title: 'Starts the next countdown in the schedule (after the one on the screen)', onclick: nextCountdown })),
     bar.el,
+    h('div', { class: 'rbar timer-row' }, 'While it runs', msg,
+      h('button', { class: 'primary', text: 'Send message', title: 'Shows this text on the running countdown; the time keeps running', onclick: () => sendTimerMessage(msg.value.trim()) })),
     h('div', { class: 'empty', text: 'A countdown fills the screen with the time remaining. Use it before the service or between segments.' }));
 }
 
@@ -765,7 +935,23 @@ async function openSettings(tab = 'general') {
     if (/^voice\./.test(key)) { resetFollower(); if (key === 'voice.model' && S.listening) { stopVoice(); toast('Speech model changed \u2013 press Voice to listen again.'); } }
     if (key === 'scripture.version') { await loadBible(val); }
     if (/^remote\./.test(key)) toast('Restart VerseFlow to apply the phone remote setting.');
+    if (key === 'labels') VFSlides.setCustomLabels(S.settings.labels || []);
   });
+  // Song labels: add or remove the labels the song editor offers and the lyrics parser recognises
+  const saveLabels = async arr => { await saveSettings({ labels: arr }); VFSlides.setCustomLabels(arr); drawLabels(); };
+  const drawLabels = () => {
+    const list = S.settings.labels || [];
+    $('#setLabels', root).replaceChildren(...list.map((l, i) => h('span', { class: 'lbl', style: 'background:' + labelBg(l) }, h('span', { text: l }),
+      h('button', { class: 'ghost', title: 'Remove this label', 'aria-label': 'Remove ' + l, text: '\u00d7', onclick: () => saveLabels(list.filter((_, k) => k !== i)) }))));
+  };
+  $('#setLabelAdd', root).onclick = () => {
+    const input = $('#setLabelNew', root), v = input.value.trim(); if (!v) return;
+    if ((S.settings.labels || []).some(x => x.toLowerCase() === v.toLowerCase())) { toast('That label is already in the list.', 'err'); return; }
+    input.value = ''; saveLabels([...(S.settings.labels || []), v]);
+  };
+  $('#setLabelNew', root).onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#setLabelAdd', root).click(); } };
+  $('#setLabelReset', root).onclick = () => saveLabels(DEFAULT_LABELS.slice());
+  drawLabels();
   const logoInfo = () => { const l = S.settings.logoMedia; $('#logoInfo', root).textContent = l ? 'Logo background: ' + l.value.split(/[\\/]/).pop() : 'Logo background: none (plain black)'; };
   logoInfo();
   $('#btnLogoBg', root).onclick = async () => { const f = (await vf.invoke('dialog:files', 'Choose a logo background picture or video', ['image', 'video']))[0]; if (!f) return; await setLogoMedia({ type: isVideoPath(f) ? 'video' : 'image', path: f }); logoInfo(); };
@@ -958,14 +1144,19 @@ async function init() {
   S.bibleList = await vf.invoke('bibles:list');
   if (!S.bibleList.some(b => b.id === curVersion()) && S.bibleList.length) await saveSettings({ scripture: { version: S.bibleList[0].id } });
   await loadBible(curVersion());
+  // scripture items already in the saved schedule need their Bible too, even if the Scriptures tab is not open
+  for (const v of new Set(S.schedule.filter(it => it.type === 'scripture' && it.version).map(it => it.version))) {
+    if (S.bibleList.some(b => b.id === v)) await loadBible(v);
+  }
+  VFSlides.setCustomLabels(S.settings.labels || []);
   S.announcements.forEach(VFSlides.annData);
 
   $('#selFx').replaceChildren(...Object.entries(EFFECT_LABELS).map(([k, l]) => h('option', { value: k, text: l })));
   $('#selFx').value = S.settings.transition.effect;
   $('#selFx').onchange = e => saveSettings({ transition: { effect: e.target.value } });
-  $$('#refToggle button').forEach(b => { b.onclick = () => setRefOnly(b.dataset.ref === '1'); b.classList.toggle('on', (b.dataset.ref === '1') === !!S.settings.scripture.refOnly); });
   $('#btnLogo').onclick = () => toggleFlag('logo'); $('#btnOnAir').onclick = () => { if (S.live.black && !S.live.slides.length) { setStatus('Nothing is live yet: double-click a slide first.'); return; } toggleFlag('black'); }; $('#btnClear').onclick = () => toggleFlag('clear');
   $('#btnPrev').onclick = () => step(-1); $('#btnNext').onclick = () => step(1);
+  wireVideoCtl();
   $('#btnVoice').onclick = toggleVoice; $('#btnBg').onclick = chooseBackground;
   $('#btnGoLive').onclick = () => goLive(S.preview.slides, S.preview.item, S.previewSel || 0);
   $('#btnTheme').onclick = async () => { const next = Theme.current() === 'dark' ? 'light' : 'dark'; Theme.apply(next); await saveSettings({ ui: { theme: next } }); };
