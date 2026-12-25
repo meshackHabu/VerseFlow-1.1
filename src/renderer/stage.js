@@ -49,7 +49,8 @@
   function fitsAtMin(text, slide) { return meter().height(withNum(text, slide), slide.font, boxFor(slide).w, slide.font.minSize) <= boxFor(slide).h; }
   function layoutSlide(slide) {
     if (slide.kind !== 'text') return slide;
-    const r = fitSize(withNum(slide.text, slide), slide.font, boxFor(slide), slide.font.size, slide.font.minSize);
+    const k = slide.font.scale || 1;
+    const r = fitSize(withNum(slide.text, slide), slide.font, boxFor(slide), slide.font.size * k, slide.font.minSize * k);
     slide.fontSize = r.size; slide.overflow = !r.fits;
     return slide;
   }

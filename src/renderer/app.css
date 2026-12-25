@@ -207,10 +207,12 @@ textarea { width: 100%; resize: vertical; }
 
 /* ---- scripture reference entry: Book, Chapter, Verse with suggestions ---- */
 .refentry { position: relative; display: flex; gap: 5px; align-items: center; flex: 0 0 auto; }
-.refentry .refbook { width: 16em; }   /* the longest book name, e.g. Song of Solomon or 1 Chronicles */
+.refentry .refbook { width: 14em; }   /* room for the longest book name */
 .refentry .refnum { width: 4.8em; }   /* room for four digits */
-.refsuggest { position: absolute; top: calc(100% + 2px); left: 0; min-width: 14em; max-height: 260px; overflow-y: scroll; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; z-index: 30; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
-.refsuggest .opt { padding: 4px 10px; cursor: pointer; }
+.refbox { position: relative; display: inline-flex; }
+.refsuggest { position: absolute; top: calc(100% + 2px); left: 0; min-width: 100%; width: max-content; max-height: 280px; overflow-y: scroll; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; z-index: 30; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.refsuggest-num { min-width: 7em; }
+.refsuggest .opt { padding: 5px 10px; cursor: pointer; font-size: 14px; }
 .refsuggest .opt.on { background: var(--accent); color: #fff; }
 
 /* ---- video controls in the Live section (never drawn on the output) ---- */
@@ -225,3 +227,17 @@ body { -webkit-user-select: none; user-select: none; }
 input, textarea, select, [contenteditable], .sheet, .sheet *, .selectable, .selectable * { -webkit-user-select: text; user-select: text; }
 select, button { -webkit-user-select: none; user-select: none; }
 .sheet button, .sheet select { -webkit-user-select: none; user-select: none; }
+
+/* ---- scripture screen: the verse list is the main part and reads larger; the bar holds the reference and the buttons ---- */
+.rsplit > .vlist.list { flex: 1 1 auto; min-width: 0; }
+.vlist .v { font-size: 17px; line-height: 1.55; padding: 8px 12px; }
+.vlist .v .n { font-size: 15px; min-width: 2.6em; }
+.vlist .hitsnote { padding: 8px 12px; font-weight: 700; color: var(--dim); }
+.refseg button:disabled { opacity: .5; }
+.refscope { margin-left: 4px; }
+/* ---- timers: the queue of countdowns and count-ups ---- */
+.queue { padding: 8px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: scroll; }
+.queue .qrow { display: flex; gap: 8px; padding: 4px 6px; border-radius: 4px; }
+.queue .qrow.on { background: var(--accent); color: #fff; }
+.queue .qn { min-width: 2em; color: var(--dim); }
+.queue .qrow.on .qn { color: #fff; }

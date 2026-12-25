@@ -52,8 +52,11 @@ function fmtBar(apply) {
   const alignBtns = ALIGN_CHOICES.map(([v, t]) => h('button', { type: 'button', class: 'fbtn', title: 'Paragraph alignment: ' + t.toLowerCase(), text: t, 'data-align': v, onclick: () => apply({ align: v }) }));
   const lineSel = h('select', { class: 'fsel narrow', title: 'Paragraph line spacing', 'aria-label': 'Line spacing', onchange: e => apply({ lh: e.target.value ? +e.target.value : null }) },
     ...LINE_CHOICES.map(([v, t]) => h('option', { value: v, text: t })));
+  const stepSize = d => apply({ size: Math.max(-6, Math.min(6, (fmt.size || 0) + d)) });
+  const smaller = h('button', { type: 'button', class: 'fbtn', title: 'Smaller text', 'aria-label': 'Smaller text', text: 'A\u2212', onclick: () => stepSize(-1) });
+  const bigger = h('button', { type: 'button', class: 'fbtn', title: 'Bigger text', 'aria-label': 'Bigger text', text: 'A+', onclick: () => stepSize(1) });
   const clear = h('button', { type: 'button', class: 'fbtn', title: 'Remove the formatting from this slide', text: 'Clear', onclick: () => apply(null) });
-  const el = h('div', { class: 'fmtbar', role: 'toolbar', 'aria-label': 'Text formatting' }, famSel, bBold, bIt, bU, bCaps, ...alignBtns, lineSel, clear);
+  const el = h('div', { class: 'fmtbar', role: 'toolbar', 'aria-label': 'Text formatting' }, famSel, smaller, bigger, bBold, bIt, bU, bCaps, ...alignBtns, lineSel, clear);
   const toggles = [[bBold, 'bold'], [bIt, 'italic'], [bU, 'underline'], [bCaps, 'caps']];
   return {
     el,

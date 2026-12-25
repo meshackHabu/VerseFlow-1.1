@@ -25,6 +25,7 @@
     if (fmt.caps) f.caps = true;
     if (fmt.align) f.align = fmt.align;
     if (fmt.lh) f.lineHeight = fmt.lh;
+    if (fmt.size) f.scale = Math.pow(1.1, fmt.size);   // each step is 10% bigger (+) or smaller (-)
     return s;
   }
 
@@ -120,7 +121,15 @@
     });
     return out;
   }
+  /** a chapter reference (no verse): one slide with the reference, e.g. "Matthew 4" */
+  function chapterSlides(item, ctx, bg) {
+    const b = ctx.bible(item.version), ref = formatRef(item.ref), name = b ? b.name : item.version;
+    const s = template(ctx, 'scripture', bg);
+    Object.assign(s, { text: ref, refPlain: ref, verseNum: null, label: ref, ref: name + ' (' + item.version + ')', versionName: name, versionId: item.version, refOnly: true });
+    return [layoutSlide(s)];
+  }
   function scriptureSlides(item, ctx, bg) {
+    if (!item.ref || !item.ref.vStart) return chapterSlides(item, ctx, bg);
     if (item.custom && item.custom.length) return customScriptureSlides(item, ctx, bg);
     const bible = ctx.bible(item.version), cfg = ctx.settings.scripture;
     if (!bible) return [Object.assign(template(ctx, 'scripture', bg), { text: `Bible "${item.version}" is not loaded.`, label: 'Missing' })];
