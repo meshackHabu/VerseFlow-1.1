@@ -129,7 +129,8 @@
     return [layoutSlide(s)];
   }
   function scriptureSlides(item, ctx, bg) {
-    if (!item.ref || !item.ref.vStart) return chapterSlides(item, ctx, bg);
+    // Reference only: one slide with the reference (a range such as Genesis 1:1-10, or the chapter), not one per verse
+    if (!item.ref || !item.ref.vStart || ctx.settings.scripture.refOnly) return chapterSlides(item, ctx, bg);
     if (item.custom && item.custom.length) return customScriptureSlides(item, ctx, bg);
     const bible = ctx.bible(item.version), cfg = ctx.settings.scripture;
     if (!bible) return [Object.assign(template(ctx, 'scripture', bg), { text: `Bible "${item.version}" is not loaded.`, label: 'Missing' })];

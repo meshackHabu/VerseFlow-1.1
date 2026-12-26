@@ -241,3 +241,17 @@ select, button { -webkit-user-select: none; user-select: none; }
 .queue .qrow.on { background: var(--accent); color: #fff; }
 .queue .qn { min-width: 2em; color: var(--dim); }
 .queue .qrow.on .qn { color: #fff; }
+.queue .qrow .qt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue .qrow .qgo, .queue .qrow .qdel { padding: 2px 8px; }
+/* ---- Reference only: Verse / Chapter drop-down ---- */
+.refwrap { position: relative; display: inline-flex; }
+.refpop { position: absolute; top: calc(100% + 4px); right: 0; display: flex; flex-direction: column; min-width: 9em; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; z-index: 40; box-shadow: 0 6px 18px rgba(0,0,0,.35); overflow: hidden; }
+.refpop[hidden] { display: none; }
+.refpop .refpopb { text-align: left; border: 0; border-radius: 0; padding: 8px 12px; background: transparent; }
+.refpop .refpopb:hover, .refpop .refpopb:focus { background: var(--accent); color: #fff; outline: none; }
+/* ---- verse list: chapter headings in the continuous list ---- */
+.vlist .chhead { position: sticky; top: 0; z-index: 1; padding: 6px 12px; font-weight: 700; color: var(--gold); background: var(--panel2); border-bottom: 1px solid var(--line); }
+
+/* songs: a 500px search field, and the songs list at 14pt */
+#songSearch { flex: 0 0 500px; width: 500px; min-width: 0; }
+.songlist th, .songlist td { font-size: 14pt; }

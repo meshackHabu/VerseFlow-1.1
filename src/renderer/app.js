@@ -325,7 +325,7 @@ function fillSlideGrid(which, slides, stages, { onPick, onClick, onGo, menuFor }
       const tile = en.target; io.unobserve(tile);
       const st = new Stage(tile._tv, { still: true, muted: true });
       st.render({ slide: VFSlides.resolve(tile._slide, ctx), transition: { effect: 'cut', duration: 0 } }, false);
-      stages.push(st);
+      tile._stage = st; stages.push(st);
     });
   }, { root: grid, rootMargin: '300px 0px' });
   grid._io = io;
@@ -380,6 +380,13 @@ function renderLive() {
   });
   markLiveThumb();
 }
+/** the tile of the countdown on the screen shows its current time (like the output does) */
+function refreshLiveTile() {
+  const L = S.live;
+  if (!L.resolved || L.resolved.kind !== 'countdown' || L.black || L.logo || L.clear) return;
+  const t = $$('#liveGrid > .thumb')[L.index];
+  if (t && t._stage) t._stage.render({ slide: L.resolved, transition: { effect: 'cut', duration: 0 } }, false);
+}
 function markLiveThumb() {
   const L = S.live;
   $$('#prevGrid > *').forEach((t, i) => t.classList.toggle('live', !!S.preview.item && S.preview.item.id === L.itemId && i === L.index && !L.black));
@@ -406,10 +413,10 @@ function pushLive(animate = true) {
   if (cur && cur.kind === 'countdown') { if (cur.dir === 'up') { if (!cur.start) cur.start = Date.now(); } else if (!cur.end) cur.end = Date.now() + cur.seconds * 1000; }
   L.resolved = cur ? VFSlides.resolve(cur, ctx) : null;
   vf.send('output:state', makeState());
-  $('#liveInfo').textContent = L.black ? 'Live is off' : L.logo ? 'Logo' : L.clear ? 'Cleared' : cur ? `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}` : 'Nothing live';
+  $('#liveInfo').textContent = liveInfoText();
   ['Logo', 'Clear'].forEach(n => $('#btn' + n).setAttribute('aria-pressed', String(!!L[n.toLowerCase()])));
   syncOnAir();
-  markLiveThumb(); renderSchedule(); pushRemote();
+  markLiveThumb(); refreshLiveTile(); renderSchedule(); pushRemote();
 }
 /** the Live ON / Live OFF button: ON means the audience output shows the live slide */
 function syncOnAir() {
@@ -495,23 +502,26 @@ function setTab(t) {
   S.tab = t; $$('#resTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   ({ songs: renderSongs, scriptures: renderScriptures, media: renderMedia, announcements: renderAnnouncements, timers: renderTimers })[t]();
 }
-/** Full verse / Reference only: a single click does nothing; a double-click sends the selection live that way */
-const refSeg = send => {
+/** Full verse / Reference only. Full verse: a double-click sends the selection live.
+ *  Reference only: a double-click opens Verse and Chapter; a single click on either sends it live. */
+const refSeg = (sendFull, sendRefOnly) => {
   const shown = () => !!S.settings.scripture.refOnly;
-  const seg = h('div', { class: 'seg refseg', title: 'Double-click to send the selected verses live this way (F8 switches the output at once)' },
-    h('button', { 'data-ref': '0', text: 'Full verse', ondblclick: () => send(false) }),
-    h('button', { 'data-ref': '1', text: 'Reference only', ondblclick: () => send(true) }));
+  let outside = null;
+  const close = () => { pop.hidden = true; if (outside) { document.removeEventListener('mousedown', outside); outside = null; } };
+  const choose = scope => { close(); sendRefOnly(scope); };
+  const pop = h('div', { class: 'refpop', role: 'menu', 'aria-label': 'Reference only' },
+    h('button', { class: 'refpopb', role: 'menuitem', text: 'Verse', title: 'The reference with its verse, e.g. Matthew 4:4 (single click goes live)', onclick: () => choose('verse') }),
+    h('button', { class: 'refpopb', role: 'menuitem', text: 'Chapter', title: 'The reference of the chapter, e.g. Matthew 4 (single click goes live)', onclick: () => choose('chapter') }));
+  pop.hidden = true;
+  const seg = h('div', { class: 'seg refseg', title: 'Double-click Full verse to send the selected verses; double-click Reference only to choose Verse or Chapter' },
+    h('button', { 'data-ref': '0', text: 'Full verse', ondblclick: () => { close(); sendFull(); } }),
+    h('button', { 'data-ref': '1', text: 'Reference only', ondblclick: () => {
+      if (!pop.hidden) { close(); return; }
+      pop.hidden = false; outside = e => { if (!wrap.contains(e.target)) close(); }; setTimeout(() => document.addEventListener('mousedown', outside), 0);
+    } }));
   $$('button', seg).forEach(b => b.classList.toggle('on', (b.dataset.ref === '1') === shown()));
-  return seg;
-};
-/** Reference only: the reference with its verse (Matthew 4:4), or the chapter only (Matthew 4) */
-const scopeSeg = () => {
-  const shown = () => (S.settings.scripture.refScope === 'chapter' ? 'chapter' : 'verse');
-  const seg = h('div', { class: 'seg refscope', title: 'What Reference only shows: the verse (Matthew 4:4) or the whole chapter (Matthew 4)' },
-    h('button', { 'data-scope': 'verse', text: 'Verse', onclick: () => saveSettings({ scripture: { refScope: 'verse' } }).then(() => { seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.scope === 'verse')); }) }),
-    h('button', { 'data-scope': 'chapter', text: 'Chapter', onclick: () => saveSettings({ scripture: { refScope: 'chapter' } }).then(() => { seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.scope === 'chapter')); }) }));
-  seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.scope === shown()));
-  return seg;
+  const wrap = h('div', { class: 'refwrap' }, seg, pop);
+  return wrap;
 };
 
 /* ----- shared helpers for the resource lists */
@@ -546,8 +556,8 @@ function songMenu(s) {
   return items;
 }
 function renderSongs() {
-  const q = h('input', { type: 'search', placeholder: 'Search title, author or lyrics\u2026', 'aria-label': 'Search songs' }), count = h('span', { class: 'hint' }), tbody = h('tbody');
-  const list = h('div', { class: 'list' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Title' }), h('th', { text: 'Author' }), h('th', { text: 'Copyright' }))), tbody));
+  const q = h('input', { type: 'search', id: 'songSearch', placeholder: 'Search title, author or lyrics\u2026', 'aria-label': 'Search songs' }), count = h('span', { class: 'hint' }), tbody = h('tbody');
+  const list = h('div', { class: 'list songlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Title' }), h('th', { text: 'Author' }), h('th', { text: 'Copyright' }))), tbody));
   const bar = h('div', { class: 'rbar' }, q,
     h('button', { text: 'New song', onclick: () => editSong(null) }), h('button', { text: 'Edit', onclick: () => S.sel.song && editSong(S.sel.song) }),
     h('button', { text: 'Delete', onclick: () => deleteSong(S.sel.song) }), h('button', { class: 'primary', text: 'Add to schedule', onclick: () => S.sel.song && addToSchedule(songItem(S.sel.song)) }), count);
@@ -635,12 +645,20 @@ async function renderScriptures() {
     for (let k = 1; k <= max; k++) if (String(k).startsWith(t)) { completeInline(el, String(k)); return; }
   };
   const numOptions = (count, typed) => Array.from({ length: count }, (_, i) => String(i + 1)).filter(x => x.startsWith(typed.trim()));
+  /** Verse options: a single verse, or after a hyphen a range (1-10) */
+  const verseOptions = (n, typed) => {
+    const m = typed.match(/^\s*(\d+)\s*[-\u2013]\s*(\d*)\s*$/);
+    if (!m) return numOptions(n, typed).map(x => ({ label: 'Verse ' + x, value: x }));
+    const start = +m[1]; if (start < 1 || start > n) return [];
+    return Array.from({ length: n - start + 1 }, (_, i) => String(start + i)).filter(x => x.startsWith(m[2] || '')).slice(0, 80)
+      .map(x => ({ label: 'Verses ' + start + '-' + x, value: start + '-' + x }));
+  };
   const optionsFor = key => {
     if (key === 'book') return bookMatches(typedOf(bookIn)).map(b => ({ label: b.name, value: b.name }));
     const b = curBook();
     if (key === 'ch') return numOptions(bible.chapterCount(b.id), typedOf(chIn)).map(x => ({ label: 'Chapter ' + x, value: x }));
     const ch = parseInt(chIn.value, 10), chOk = ch >= 1 && ch <= bible.chapterCount(b.id) ? ch : sc.chapter;
-    return numOptions(bible.verseCount(b.id, chOk), typedOf(vIn)).map(x => ({ label: 'Verse ' + x, value: x }));
+    return verseOptions(bible.verseCount(b.id, chOk), typedOf(vIn));
   };
   /** the list under a field: its matches, the highlighted one scrolled into view */
   function renderList(key) {
@@ -669,9 +687,9 @@ async function renderScriptures() {
       }
       const ch = parseInt(chIn.value, 10), chOk = ch >= 1 && ch <= bible.chapterCount(b.id);
       if (chOk && ch !== sc.chapter) { sc.chapter = ch; sc.vStart = 1; sc.vEnd = null; vIn.value = '1'; drawChapter(); saveLast(); }
-      const m = vIn.value.match(/^\s*(\d+)\s*(?:[-\u2013]\s*(\d+))?\s*$/);
-      if (m && +m[1] >= 1 && +m[1] <= bible.verseCount(sc.book, sc.chapter)) {
-        const vs = +m[1], ve = m[2] ? +m[2] : null;
+      const m = vIn.value.match(/^\s*(\d+)\s*(?:[-\u2013]\s*(\d+))?\s*$/), n = bible.verseCount(sc.book, sc.chapter);
+      if (m && +m[1] >= 1 && +m[1] <= n) {
+        const vs = +m[1], ve = m[2] && +m[2] >= vs && +m[2] <= n ? +m[2] : null;   // 1-10 is a range; a range that does not fit is ignored
         if (sc.vStart !== vs || sc.vEnd !== ve) { sc.vStart = vs; sc.vEnd = ve; apply(); saveLast(); const sel = $('.v.sel', vlist); if (sel) sel.scrollIntoView({ block: 'center' }); }
       } else if (!vIn.value.trim() && sc.vStart) { sc.vStart = sc.vEnd = null; apply(); }
       clearTimeout(kwTimer);
@@ -687,6 +705,7 @@ async function renderScriptures() {
       const tl = bible.verse(b, c, v).toLowerCase();
       if (words.every(w => tl.includes(w))) { hits.push({ b, c, v, t: bible.verse(b, c, v) }); if (hits.length >= 150) break outer; }
     }
+    vlist._mode = 'search';
     vlist.replaceChildren(h('div', { class: 'hitsnote', text: hits.length ? `${hits.length}${hits.length >= 150 ? '+' : ''} verses contain \u201c${text}\u201d` : `No verse contains \u201c${text}\u201d` }),
       ...hits.map(x => h('div', { class: 'v', onclick: () => { Object.assign(sc, { book: x.b, chapter: x.c, vStart: x.v, vEnd: null }); drawChapter(); }, ondblclick: () => activate(scriptItem({ book: x.b, chapter: x.c, vStart: x.v, vEnd: null }, curVersion())), text: `${BOOKS[x.b].name} ${x.c}:${x.v}  ${x.t}` })));
   }
@@ -706,7 +725,19 @@ async function renderScriptures() {
     };
     el.onkeydown = e => {
       const opts = f.list._opts || [], open = !f.list.hidden && opts.length > 0;
-      if (e.key === 'Backspace' || e.key === 'Delete') { noComplete = true; return; }
+      const prev = key === 'verse' ? 'ch' : key === 'ch' ? 'book' : null, next = key === 'book' ? 'ch' : key === 'ch' ? 'verse' : null;
+      // the entries take no typed characters: Backspace moves back (like Shift+Tab), Space moves forward (like Tab)
+      if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); if (prev) { f.list.hidden = true; FIELD[prev].input.focus(); } return; }
+      if (e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault();
+        if (next) { const choice = hi[key] >= 0 && opts[hi[key]] ? opts[hi[key]].value : (key === 'book' ? (bookMatches(typedOf(el))[0] || {}).name : null); if (choice) el.value = choice; refresh(); FIELD[next].input.focus(); }
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // a character typed into a field: digits only for Chapter and Verse
+        if (key !== 'book' && !(/\d/.test(e.key) || (key === 'verse' && (e.key === '-' || e.key === '\u2013')))) { e.preventDefault(); return; }
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (!opts.length) return; e.preventDefault(); hi[key] = (hi[key] + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length; f.list.hidden = false; renderList(key); return; }
       if (e.key === 'Escape') { f.list.hidden = true; return; }
       if (e.key === 'Tab' && !e.shiftKey) {
@@ -722,9 +753,35 @@ async function renderScriptures() {
   const syncFields = () => {
     if (document.activeElement !== bookIn) bookIn.value = BOOKS[sc.book].name;
     if (document.activeElement !== chIn) chIn.value = String(sc.chapter);
-    if (document.activeElement !== vIn) vIn.value = sc.vStart ? String(sc.vStart) : '';
+    if (document.activeElement !== vIn) vIn.value = sc.vStart ? (sc.vEnd ? sc.vStart + '-' + sc.vEnd : String(sc.vStart)) : '';
   };
-  const vlist = h('div', { class: 'list vlist' });
+  const vlist = h('div', { class: 'list vlist', tabindex: '0', 'aria-label': 'Verses' });
+  // keys: Up/Left and Down/Right move to the previous and next verse; Home and End go to the first and last;
+  // Shift extends a range; Enter sends the selection live. The selected verse stays in view.
+  vlist.onscroll = () => {
+    if (vlist._mode !== 'chapters') return;
+    if (vlist.scrollTop + vlist.clientHeight > vlist.scrollHeight - 400) loadNext();
+    if (vlist.scrollTop < 200) loadPrev();
+  };
+  vlist.onkeydown = e => {
+    const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (e.key === 'Enter') { e.preventDefault(); if (sc.vStart) activate(scriptItem(curRef(), curVersion())); return; }
+    if (!keys.includes(e.key)) return;
+    e.preventDefault();
+    // the position moves through the verses; past the last verse of a chapter it goes on to the next chapter (and book)
+    const stepFwd = (b, c, v) => (v < bible.verseCount(b, c) ? [b, c, v + 1] : (nextChapter(b, c) ? [...nextChapter(b, c), 1] : [b, c, v]));
+    const stepBack = (b, c, v) => (v > 1 ? [b, c, v - 1] : (prevChapter(b, c) ? [...prevChapter(b, c), bible.verseCount(...prevChapter(b, c))] : [b, c, v]));
+    let [b, c, v] = e.shiftKey ? [sc.book, sc.chapter, sc.vEnd || sc.vStart || 1] : [sc.book, sc.chapter, sc.vStart || 1];
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') [b, c, v] = stepBack(b, c, v);
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') [b, c, v] = stepFwd(b, c, v);
+    else if (e.key === 'Home') v = 1;
+    else v = bible.verseCount(b, c);
+    ensureLoaded(b, c);
+    if (e.shiftKey && sc.vStart && b === sc.book && c === sc.chapter) { if (v < sc.vStart) { sc.vEnd = sc.vStart; sc.vStart = v; } else sc.vEnd = v === sc.vStart ? null : v; }
+    else { sc.book = b; sc.chapter = c; sc.vStart = v; sc.vEnd = null; }
+    apply();
+    const el = vlist.querySelector('.v[data-b="' + sc.book + '"][data-c="' + sc.chapter + '"][data-v="' + sc.vStart + '"]'); if (el) el.scrollIntoView({ block: 'nearest' });
+  };
   const curRef = () => ({ book: sc.book, chapter: sc.chapter, vStart: sc.vStart, vEnd: sc.vEnd && sc.vEnd !== sc.vStart ? sc.vEnd : null });
   const selText = () => bible.passage(Object.assign(curRef(), { vStart: sc.vStart || 1 })).map(v => v.v + ' ' + v.text).join(' ');
   const toggle = (key, label) => ({ label, checked: !!S.settings.scripture[key], action: async () => { await saveSettings({ scripture: { [key]: !S.settings.scripture[key] } }); rebuildAfterSettings(); } });
@@ -741,35 +798,72 @@ async function renderScriptures() {
     ];
   }
   const apply = () => {
-    $$('.v', vlist).forEach(r => { const n = +r.dataset.v; r.classList.toggle('sel', !!sc.vStart && n >= sc.vStart && n <= (sc.vEnd || sc.vStart)); });
+    syncFields();   // the Verse field follows the verse list
+    $$('.v', vlist).forEach(r => r.classList.toggle('sel', isSel(+r.dataset.b, +r.dataset.c, +r.dataset.v)));
     if (sc.vStart) showPreview(scriptItem(curRef(), curVersion()));
   };
+  // The verse list has no end: it runs on from chapter to chapter (and book to book). More chapters load as you scroll.
+  const nextChapter = (b, c) => (c < bible.chapterCount(b) ? [b, c + 1] : b + 1 < 66 ? [b + 1, 1] : null);
+  const prevChapter = (b, c) => (c > 1 ? [b, c - 1] : b > 0 ? [b - 1, bible.chapterCount(b - 1)] : null);
+  const ordOf = (b, c) => { let o = 0; for (let k = 0; k < b; k++) o += bible.chapterCount(k); return o + c - 1; };
+  const isSel = (b, c, v) => !!sc.vStart && sc.book === b && sc.chapter === c && v >= sc.vStart && v <= (sc.vEnd || sc.vStart);
+  const verseRow = (b, c, v) => {
+    const row = h('div', { class: 'v', 'data-b': b, 'data-c': c, 'data-v': v }, h('span', { class: 'n', text: v }), h('span', { text: bible.verse(b, c, v) }));
+    row.onclick = e => pickVerse(b, c, v, e.shiftKey);
+    row.ondblclick = e => { if (!e.shiftKey) activate(scriptItem(curRef(), curVersion())); };
+    ContextMenu.on(row, () => { if (!isSel(b, c, v)) pickVerse(b, c, v, false); return verseMenu(); });
+    return row;
+  };
+  const chapterBlock = (b, c) => [h('div', { class: 'chhead', text: BOOKS[b].name + ' ' + c }),
+    ...Array.from({ length: bible.verseCount(b, c) }, (_, i) => verseRow(b, c, i + 1))];
+  /** a verse was picked: it becomes the position (the chapter may be one loaded further on) */
+  function pickVerse(b, c, v, shift) {
+    if (shift && sc.vStart && sc.book === b && sc.chapter === c) { if (v < sc.vStart) { sc.vEnd = sc.vStart; sc.vStart = v; } else sc.vEnd = v; }
+    else { sc.book = b; sc.chapter = c; sc.vStart = v; sc.vEnd = null; }
+    apply();
+  }
+  function loadNext() {
+    const nx = vlist._last && nextChapter(...vlist._last); if (!nx) return false;
+    vlist.append(...chapterBlock(nx[0], nx[1])); vlist._last = nx; return true;
+  }
+  function loadPrev() {
+    const pv = vlist._first && prevChapter(...vlist._first); if (!pv) return false;
+    const before = vlist.scrollHeight;
+    vlist.prepend(...chapterBlock(pv[0], pv[1])); vlist._first = pv;
+    vlist.scrollTop += vlist.scrollHeight - before;   // the verses on screen stay where they were
+    return true;
+  }
+  /** loads chapters until the given one is in the list */
+  function ensureLoaded(b, c) {
+    const t = ordOf(b, c);
+    for (let g = 0; g < 2000 && ordOf(...vlist._last) < t; g++) if (!loadNext()) break;
+    for (let g = 0; g < 2000 && ordOf(...vlist._first) > t; g++) if (!loadPrev()) break;
+  }
   function drawVerses() {
-    const n = bible.verseCount(sc.book, sc.chapter);
-    vlist.replaceChildren(...Array.from({ length: n }, (_, i) => {
-      const v = i + 1, row = h('div', { class: 'v', 'data-v': v }, h('span', { class: 'n', text: v }), h('span', { text: bible.verse(sc.book, sc.chapter, v) }));
-      row.onclick = e => { if (e.shiftKey && sc.vStart) { if (v < sc.vStart) { sc.vEnd = sc.vStart; sc.vStart = v; } else sc.vEnd = v; } else { sc.vStart = v; sc.vEnd = null; } apply(); };
-      row.ondblclick = e => { if (!e.shiftKey) activate(scriptItem(curRef(), curVersion())); };
-      ContextMenu.on(row, () => { if (!sc.vStart || v < sc.vStart || v > (sc.vEnd || sc.vStart)) { sc.vStart = v; sc.vEnd = null; apply(); } return verseMenu(); });
-      return row;
-    }));
+    vlist._mode = 'chapters';
+    vlist.replaceChildren(...chapterBlock(sc.book, sc.chapter));
+    vlist._first = [sc.book, sc.chapter]; vlist._last = [sc.book, sc.chapter];
     apply();
     const sel = $('.v.sel', vlist); if (sel) sel.scrollIntoView({ block: 'center' });
+    for (let i = 0; i < 3 && vlist.scrollHeight <= vlist.clientHeight + 400; i++) if (!loadNext()) break;   // a short chapter fills the view
   }
   function drawChapter() { syncFields(); drawVerses(); }
   ContextMenu.on(vlist, () => verseMenu());
   // double-click Full verse / Reference only: send the selected verses live in that mode
   const sendRef = async ref => {
-    if (ref && S.settings.scripture.refScope === 'chapter') {   // Reference only, chapter: "Matthew 4"
-      await setRefOnly(true); activate(scriptItem({ book: sc.book, chapter: sc.chapter, vStart: null, vEnd: null }, curVersion())); return;
-    }
     if (!sc.vStart) { setStatus('Select a verse first, then double-click again.'); return; }
     await setRefOnly(ref); activate(scriptItem(curRef(), curVersion()));
+  };
+  /** Reference only, by verse (Matthew 4:4) or by chapter (Matthew 4) */
+  const sendRefOnly = async scope => {
+    if (scope === 'chapter') { await setRefOnly(true); activate(scriptItem({ book: sc.book, chapter: sc.chapter, vStart: null, vEnd: null }, curVersion())); return; }
+    if (!sc.vStart) { setStatus('Select a verse first.'); return; }
+    await setRefOnly(true); activate(scriptItem(curRef(), curVersion()));
   };
   $('#resBody').replaceChildren(h('div', { class: 'rbar' }, entry,
       h('button', { class: 'primary', text: 'Go Live', title: 'Sends the selected verses (or the chapter) live', onclick: goCurrent }),
       h('button', { text: 'Add to schedule', onclick: () => { refresh(); addToSchedule(scriptItem(curRef(), curVersion())); } }),
-      refSeg(sendRef), scopeSeg()),
+      refSeg(() => sendRef(false), scope => sendRefOnly(scope))),
     h('div', { class: 'rsplit' }, verList, Panes.inner('rsVer'), vlist));
   drawChapter();
 }
@@ -779,7 +873,10 @@ let mediaFilter = 'all', mediaLimit = 200;
 const isVideoPath = p => /\.(mp4|m4v|mov|avi|wmv|mkv|mpg|mpeg|webm|flv)$/i.test(p);
 async function addMediaFiles() {
   const files = await vf.invoke('dialog:files', 'Add pictures or videos', ['image', 'video']); if (!files.length) return;
-  for (const p of files) if (!S.media.some(m => m.path === p)) S.media.push({ path: p, name: p.split(/[\\/]/).pop(), type: isVideoPath(p) ? 'video' : 'image', source: 'user' });
+  // copied into VerseFlow's data folder: the show keeps working if the original file is moved or deleted
+  toast('Copying ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' into VerseFlow\u2026', 'ok');
+  const copies = await vf.invoke('media:copy', files);
+  for (const c of copies) if (!S.media.some(m => m.path === c.path)) S.media.push(c);
   S.media.sort(byKey('name')); save('media'); renderMedia();
 }
 const bgOf = m => ({ kind: m.type, value: m.path, fit: 'cover', motion: m.type === 'image' && S.settings.kenBurns && !(m.view && m.view.mode === 'zoom') ? 'kenburns' : null, view: m.view || null });
@@ -902,14 +999,17 @@ function renderAnnouncements() {
 /* ----- timers */
 /** the next countdown in the schedule after the one on the screen goes live (ready when the current one is done) */
 function nextCountdown() {
-  const cur = S.live.item, idx = cur ? S.schedule.findIndex(x => x.id === cur.id) : -1;
-  const next = S.schedule.slice(idx + 1).find(x => x.type === 'countdown') || S.schedule.find(x => x.type === 'countdown' && (!cur || x.id !== cur.id));
-  if (!next) { setStatus('No other countdown is in the schedule. Add one with "Add to schedule".'); return; }
-  selectSchedule(S.schedule.indexOf(next)); goLive(S.preview.slides, next, 0);
+  const q = S.timerQueue || [], cur = S.live.item, idx = cur ? q.findIndex(x => x.id === cur.id) : -1;
+  const next = idx >= 0 ? q[idx + 1] : q[0];
+  if (!next) { setStatus('The queue is empty. Add a countdown or count-up with "Add to queue".'); return; }
+  startTimer(next);
 }
+/** puts a countdown or count-up on the screen now */
+function startTimer(it) { showPreview(it); goLive(S.preview.slides, it, 0); }
 /** tells the operator when a countdown on the screen has reached zero */
 setInterval(() => {
   const L = S.live, cur = L.slides && L.slides[L.index];
+  if (liveTimer()) $('#liveInfo').textContent = liveInfoText();   // the time keeps running in the Live section
   if (cur && cur.kind === 'countdown' && cur.dir !== 'up' && cur.end && Date.now() >= cur.end && !cur._done && !L.black) {
     cur._done = true;
     if (cur.pendingMessage) { cur.message = cur.pendingMessage; cur.pendingMessage = null; pushLive(false); }
@@ -917,6 +1017,29 @@ setInterval(() => {
   }
 }, 500);
 /** the countdown or count-up that is on the screen right now, or null */
+/** the time left (countdown) or elapsed (count-up) of a timer */
+function timerLeft(cur) {
+  const up = cur.dir === 'up', sec = up ? Math.max(0, Math.floor((Date.now() - (cur.start || Date.now())) / 1000)) : Math.max(0, Math.round(((cur.end || Date.now()) - Date.now()) / 1000));
+  const t = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+  return up ? t + ' elapsed' : t + ' left';
+}
+/** what the Live section says about the slide on the screen (for a timer, its time, kept up to date) */
+function liveInfoText() {
+  const L = S.live, cur = L.slides[L.index];
+  if (L.black) return 'Live is off';
+  if (L.logo) return 'Logo';
+  if (L.clear) return 'Cleared';
+  if (!cur) return 'Nothing live';
+  const base = `${L.title}  \u2022  ${L.index + 1}/${L.slides.length}`;
+  return cur.kind === 'countdown' ? base + '  \u2022  ' + timerLeft(cur) : base;
+}
+/** stops the timer on the screen and clears the screen; the timer stays in the queue */
+function stopTimer() {
+  const cur = liveTimer();
+  if (!cur) { setStatus('No countdown is on the screen right now.'); return; }
+  cur._done = true; cur.pendingMessage = null;
+  S.live.black = S.live.logo = false; S.live.clear = true; pushLive(false); setStatus('Timer stopped.');
+}
 function liveTimer() {
   const L = S.live, cur = L.slides[L.index];
   return cur && cur.kind === 'countdown' && !L.black && !L.logo && !L.clear ? cur : null;
@@ -942,11 +1065,16 @@ function addToTimer(min) {
   cur._done = false; pushLive(false); setStatus(`Added ${min} minute${min === 1 ? '' : 's'} to the ${cur.dir === 'up' ? 'count-up' : 'countdown'}.`);
 }
 /** the countdowns and count-ups in the schedule, in the order they run; the one on the screen is marked */
+/** redraws the queue on the Timers screen from the queue itself (the screen's form is not touched) */
+function drawQueue() { const w = $('#timerQueueWrap'); if (w) w.replaceChildren(queueBox()); }
 function queueBox() {
-  const items = S.schedule.filter(x => x.type === 'countdown'), cur = S.live.item;
-  if (!items.length) return h('div', { class: 'empty', text: 'No countdown is queued yet. Set the time above and press "Add to schedule".' });
+  const items = S.timerQueue || [], cur = S.live.item;
+  if (!items.length) return h('div', { class: 'empty', text: 'The queue is empty. Set the time and press "Add to queue"; the queue runs in order.' });
   return h('div', { class: 'queue', 'aria-label': 'Queued countdowns and count-ups' }, h('b', { text: 'Queue (' + items.length + ')' }),
-    ...items.map((it, i) => h('div', { class: 'qrow' + (cur && cur.id === it.id ? ' on' : '') }, h('span', { class: 'qn', text: (i + 1) + '.' }), h('span', { text: it.title }))));
+    ...items.map((it, i) => h('div', { class: 'qrow' + (cur && cur.id === it.id ? ' on' : '') },
+      h('span', { class: 'qn', text: (i + 1) + '.' }), h('span', { class: 'qt', text: it.title }),
+      h('button', { class: 'primary qgo', text: 'Start now', title: 'Puts this one on the screen now', onclick: () => startTimer(it) }),
+      h('button', { class: 'ghost qdel', text: '\u00d7', title: 'Remove from the queue', 'aria-label': 'Remove ' + it.title, onclick: () => { S.timerQueue = S.timerQueue.filter(x => x !== it); drawQueue(); } }))));
 }
 function renderTimers() {
   const min = h('input', { type: 'number', min: 1, max: 120, value: 5, style: 'width:6em', 'aria-label': 'Minutes' });
@@ -957,18 +1085,21 @@ function renderTimers() {
   const when = h('select', { 'aria-label': 'When the message shows', title: 'Show it straight away, or when the countdown reaches zero' },
     h('option', { value: 'now', text: 'Show now (while it runs)' }), h('option', { value: 'end', text: 'Show when time is up' }));
   let fmt = {};
+  // the queue redraws by itself: the form keeps what was typed in it
+  const qwrap = h('div', { class: 'queue-wrap', id: 'timerQueueWrap' });
   const bar = fmtBar(p => { fmt = p === null ? {} : Object.assign({}, fmt, p); bar.sync(fmt); });
   $('#resBody').replaceChildren(h('div', { class: 'rbar timer-row' }, 'Countdown', min, 'minutes', h('label', { class: 'chk' }, up, 'Count up instead'), label,
-    h('button', { class: 'primary', text: 'Add to schedule', title: 'Adds it to the end of the schedule; countdowns in the schedule run one after another', onclick: () => addToSchedule(timerItem(+min.value || 5, label.value, fmt, up.checked ? 'up' : 'down')) }),
-    h('button', { text: 'Start now', onclick: () => { const it = timerItem(+min.value || 5, label.value, fmt, up.checked ? 'up' : 'down'); showPreview(it); goLive(S.preview.slides, it, 0); } }),
-    h('button', { text: 'Next countdown', title: 'Starts the next countdown in the schedule (after the one on the screen)', onclick: nextCountdown })),
+    h('button', { class: 'primary', text: 'Add to queue', title: 'Adds this countdown or count-up to the end of the queue', onclick: () => { S.timerQueue = (S.timerQueue || []).concat([timerItem(+min.value || 5, label.value, fmt, up.checked ? 'up' : 'down')]); drawQueue(); } }),
+    h('button', { text: 'Next countdown', title: 'Starts the next one in the queue (after the one on the screen)', onclick: nextCountdown })),
     bar.el,
     h('div', { class: 'rbar timer-row' }, 'While it runs', msg, when,
       h('button', { class: 'primary', text: 'Send message', title: 'Shows the message under the title (now, or when the time is up, as chosen)', onclick: () => (when.value === 'end' ? queueTimerMessage : sendTimerMessage)(msg.value.trim()) }),
+      h('button', { text: 'Stop', title: 'Stops the timer on the screen and clears the screen (it stays in the queue)', onclick: stopTimer }),
       h('button', { text: '+1 min', title: 'Adds a minute to the countdown or count-up on the screen', onclick: () => addToTimer(1) }),
       h('button', { text: '+5 min', title: 'Adds five minutes to the countdown or count-up on the screen', onclick: () => addToTimer(5) })),
-    queueBox(),
-    h('div', { class: 'empty', text: 'Each countdown or count-up you add to the schedule runs in that order: "Next countdown" starts the next one when the current one is done.' }));
+    qwrap,
+    h('div', { class: 'empty', text: 'The queue runs in order: "Next countdown" starts the next one when the current one is done. Start now puts any one of them on the screen at once.' }));
+  drawQueue();   // once the screen is in place: the queue is drawn from the queue itself
 }
 
 /* ----- per-item background */
@@ -1290,6 +1421,7 @@ async function init() {
   });
   vf.on('import:progress', p => { const e = $('#importProg'); if (e) e.textContent = `Importing songs\u2026 ${p.i} of ${p.n}`; });
 
+  S.timerQueue = [];   // the queue is empty at the start
   renderSchedule(); renderLive(); syncOnAir(); showPreview(null); setTab('songs'); await refreshDisplays(); pushRemote();
   vf.invoke('output:open', S.settings.outputDisplay);
   vf.invoke('remote:info').then(i => { $('#statusRemote').textContent = i && i.url ? 'Phone remote: ' + i.url.replace(/\?t=.*/, '') : (i && i.error) || ''; });

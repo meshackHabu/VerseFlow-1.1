@@ -83,6 +83,20 @@ function registerIpc() {
   H('settings:set', patch => { settings = merge(settings, patch); store.write('settings', settings); return settings; });
   H('lib:get', (kind, def) => store.read(kind, def));
   H('lib:save', (kind, data) => { store.write(kind, data); return true; });
+  // a picture or video that is added is copied into VerseFlow's own data folder, so the show still works if the original is moved or deleted
+  H('media:copy', async files => {
+    const dir = path.join(app.getPath('userData'), 'media'); fs.mkdirSync(dir, { recursive: true });
+    const out = [];
+    for (const src of files || []) {
+      const st = fs.statSync(src), base = path.basename(src), ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
+      let dest = path.join(dir, base);
+      // the same file copied before (same name and size) is reused; a different file with the same name gets a number
+      for (let n = 2; fs.existsSync(dest) && fs.statSync(dest).size !== st.size; n++) dest = path.join(dir, `${stem} (${n})${ext}`);
+      if (!fs.existsSync(dest)) await fs.promises.copyFile(src, dest);
+      out.push({ path: dest, name: base, type: /\.(mp4|m4v|mov|webm|mkv|avi|wmv)$/i.test(base) ? 'video' : 'image', source: 'user', copied: true });
+    }
+    return out;
+  });
 
   H('bibles:list', () => {
     const out = [], seen = new Set();
