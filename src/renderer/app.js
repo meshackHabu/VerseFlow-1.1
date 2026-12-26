@@ -36,6 +36,22 @@ const lib = (kind, def) => vf.invoke('lib:get', kind, def);
 const save = kind => vf.invoke('lib:save', kind, { songs: S.songs, announcements: S.announcements, media: S.media, schedule: S.schedule }[kind]);
 
 async function saveSettings(patch) { S.settings = await vf.invoke('settings:set', patch); return S.settings; }
+const pendingChapters = new Map();
+/** makes sure a chapter's verses are in memory: for an API.Bible translation this is one request, not kept on disk */
+async function ensureChapter(bible, b, c) {
+  if (!bible || !bible.api || bible.verseCount(b, c)) return true;
+  const k = bible.id + ':' + b + ':' + c;
+  if (!pendingChapters.has(k)) pendingChapters.set(k, vf.invoke('apibible:chapter', bible.id, b, c).then(v => {
+    bible.chapters[b][c - 1] = v; pendingChapters.delete(k); return true;
+  }, e => { pendingChapters.delete(k); toast(e && e.message ? e.message : String(e), 'err'); return false; }));
+  return pendingChapters.get(k);
+}
+/** the chapter a scripture item shows, loaded before the item is shown or sent */
+async function ensureItemChapters(item) {
+  if (!item || item.type !== 'scripture' || !item.ref || !item.ref.vStart) return true;
+  const b = S.bibles[item.version] || (S.bibleList.some(x => x.id === item.version) ? await loadBible(item.version) : null);
+  return b ? ensureChapter(b, item.ref.book, item.ref.chapter) : true;
+}
 async function loadBible(id) {
   if (S.bibles[id]) return S.bibles[id];
   S.bibles[id] = new Bible(await vf.invoke('bibles:load', id));
@@ -132,8 +148,8 @@ function renderSchedule() {
       h('span', { class: 'ty ' + it.type, text: TYPE_BADGE[it.type] || '?' }),
       h('span', { class: 'tn' }, h('span', { class: 't', text: it.title }), note),
       it.id === S.live.itemId ? h('span', { class: 'live-dot', title: 'Live' }) : null);
-    li.onclick = e => { setSchedSel(i, e); paintSchedSel(); showPreview(it); focusSched(i, true); };
-    li.ondblclick = () => { selectSchedule(i); goLive(S.preview.slides, S.preview.item, 0); };
+    li.onclick = async e => { setSchedSel(i, e); paintSchedSel(); focusSched(i, true); if (await ensureItemChapters(it)) showPreview(it); };
+    li.ondblclick = async () => { if (!(await ensureItemChapters(it))) return; selectSchedule(i); goLive(S.preview.slides, S.preview.item, 0); };
     li.onkeydown = e => {
       if (e.target !== li) return;
       const k = e.key;
@@ -583,6 +599,7 @@ async function renderScriptures() {
   const bible = await loadBible(curVersion());
   if (!S.sc) { const lr = (S.settings.scripture && S.settings.scripture.lastRef) || { book: 0, chapter: 1, verse: 1 }; S.sc = { book: lr.book, chapter: lr.chapter, vStart: lr.verse, vEnd: null }; }
   const sc = S.sc;
+  await ensureChapter(bible, sc.book, sc.chapter);   // an API.Bible chapter is fetched before the verses are drawn
   // single click shows that version's verses; double-click sends the selected verses live in that version.
   // The list is one element kept for the session (its rows are only re-highlighted), so the second click of a double-click always lands on a row.
   if (!S.verEl) S.verEl = h('div', { class: 'verpane', role: 'listbox', 'aria-label': 'Bible versions' });
@@ -768,19 +785,24 @@ async function renderScriptures() {
     if (e.key === 'Enter') { e.preventDefault(); if (sc.vStart) activate(scriptItem(curRef(), curVersion())); return; }
     if (!keys.includes(e.key)) return;
     e.preventDefault();
+    (async () => {
     // the position moves through the verses; past the last verse of a chapter it goes on to the next chapter (and book)
     const stepFwd = (b, c, v) => (v < bible.verseCount(b, c) ? [b, c, v + 1] : (nextChapter(b, c) ? [...nextChapter(b, c), 1] : [b, c, v]));
     const stepBack = (b, c, v) => (v > 1 ? [b, c, v - 1] : (prevChapter(b, c) ? [...prevChapter(b, c), bible.verseCount(...prevChapter(b, c))] : [b, c, v]));
     let [b, c, v] = e.shiftKey ? [sc.book, sc.chapter, sc.vEnd || sc.vStart || 1] : [sc.book, sc.chapter, sc.vStart || 1];
+    const pc = prevChapter(sc.book, sc.chapter), nc = nextChapter(sc.book, sc.chapter);
+    if (pc) await ensureChapter(bible, pc[0], pc[1]);
+    if (nc) await ensureChapter(bible, nc[0], nc[1]);
     if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') [b, c, v] = stepBack(b, c, v);
     else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') [b, c, v] = stepFwd(b, c, v);
     else if (e.key === 'Home') v = 1;
     else v = bible.verseCount(b, c);
-    ensureLoaded(b, c);
+    await ensureLoaded(b, c);
     if (e.shiftKey && sc.vStart && b === sc.book && c === sc.chapter) { if (v < sc.vStart) { sc.vEnd = sc.vStart; sc.vStart = v; } else sc.vEnd = v === sc.vStart ? null : v; }
     else { sc.book = b; sc.chapter = c; sc.vStart = v; sc.vEnd = null; }
     apply();
     const el = vlist.querySelector('.v[data-b="' + sc.book + '"][data-c="' + sc.chapter + '"][data-v="' + sc.vStart + '"]'); if (el) el.scrollIntoView({ block: 'nearest' });
+    })();
   };
   const curRef = () => ({ book: sc.book, chapter: sc.chapter, vStart: sc.vStart, vEnd: sc.vEnd && sc.vEnd !== sc.vStart ? sc.vEnd : null });
   const selText = () => bible.passage(Object.assign(curRef(), { vStart: sc.vStart || 1 })).map(v => v.v + ' ' + v.text).join(' ');
@@ -822,22 +844,31 @@ async function renderScriptures() {
     else { sc.book = b; sc.chapter = c; sc.vStart = v; sc.vEnd = null; }
     apply();
   }
-  function loadNext() {
-    const nx = vlist._last && nextChapter(...vlist._last); if (!nx) return false;
-    vlist.append(...chapterBlock(nx[0], nx[1])); vlist._last = nx; return true;
+  // chapters are loaded first (API.Bible: one request each); one load at a time
+  async function loadNext() {
+    if (vlist._busy || !vlist._last) return false;
+    const nx = nextChapter(...vlist._last); if (!nx) return false;
+    vlist._busy = true;
+    try { const cur = vlist._last; if (!(await ensureChapter(bible, nx[0], nx[1])) || vlist._last !== cur) return false; vlist.append(...chapterBlock(nx[0], nx[1])); vlist._last = nx; return true; }
+    finally { vlist._busy = false; }
   }
-  function loadPrev() {
-    const pv = vlist._first && prevChapter(...vlist._first); if (!pv) return false;
-    const before = vlist.scrollHeight;
-    vlist.prepend(...chapterBlock(pv[0], pv[1])); vlist._first = pv;
-    vlist.scrollTop += vlist.scrollHeight - before;   // the verses on screen stay where they were
-    return true;
+  async function loadPrev() {
+    if (vlist._busy || !vlist._first) return false;
+    const pv = prevChapter(...vlist._first); if (!pv) return false;
+    vlist._busy = true;
+    try {
+      const cur = vlist._first; if (!(await ensureChapter(bible, pv[0], pv[1])) || vlist._first !== cur) return false;
+      const before = vlist.scrollHeight;
+      vlist.prepend(...chapterBlock(pv[0], pv[1])); vlist._first = pv;
+      vlist.scrollTop += vlist.scrollHeight - before;   // the verses on screen stay where they were
+      return true;
+    } finally { vlist._busy = false; }
   }
   /** loads chapters until the given one is in the list */
-  function ensureLoaded(b, c) {
+  async function ensureLoaded(b, c) {
     const t = ordOf(b, c);
-    for (let g = 0; g < 2000 && ordOf(...vlist._last) < t; g++) if (!loadNext()) break;
-    for (let g = 0; g < 2000 && ordOf(...vlist._first) > t; g++) if (!loadPrev()) break;
+    for (let g = 0; g < 2000 && ordOf(...vlist._last) < t; g++) if (!(await loadNext())) break;
+    for (let g = 0; g < 2000 && ordOf(...vlist._first) > t; g++) if (!(await loadPrev())) break;
   }
   function drawVerses() {
     vlist._mode = 'chapters';
@@ -845,9 +876,13 @@ async function renderScriptures() {
     vlist._first = [sc.book, sc.chapter]; vlist._last = [sc.book, sc.chapter];
     apply();
     const sel = $('.v.sel', vlist); if (sel) sel.scrollIntoView({ block: 'center' });
-    for (let i = 0; i < 3 && vlist.scrollHeight <= vlist.clientHeight + 400; i++) if (!loadNext()) break;   // a short chapter fills the view
+    (async () => { for (let i = 0; i < 3 && vlist.scrollHeight <= vlist.clientHeight + 400; i++) if (!(await loadNext())) break; })();   // a short chapter fills the view
   }
-  function drawChapter() { syncFields(); drawVerses(); }
+  function drawChapter() {
+    syncFields();
+    if (bible.api && !bible.verseCount(sc.book, sc.chapter)) { ensureChapter(bible, sc.book, sc.chapter).then(ok => { if (ok) drawVerses(); }); return; }
+    drawVerses();
+  }
   ContextMenu.on(vlist, () => verseMenu());
   // double-click Full verse / Reference only: send the selected verses live in that mode
   const sendRef = async ref => {
@@ -1118,16 +1153,18 @@ function rebuildAfterSettings() {
   const L = S.live;
   if (L.item) { L.slides = VFSlides.buildItem(L.item, ctx); if (L.slides.length) { L.index = Math.min(L.index, L.slides.length - 1); pushLive(false); resetFollower(); } renderLive(); }
 }
+/** a Settings control: when the layout lacks it, a placeholder is used, so the rest of Settings still opens */
+const soft = (sel, root) => $(sel, root) || document.createElement('div');
 async function openSettings(tab = 'general') {
   const root = h('div'); root.append($('#tplSettings').content.cloneNode(true));
   let T = 'song';
   const fx = Object.entries(EFFECT_LABELS).map(([k, l]) => h('option', { value: k, text: l }));
   $$('.fxsel', root).forEach(sel => sel.replaceChildren(...fx.map(o => o.cloneNode(true))));
-  $('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name })));
-  const outSel = $('#setOutput', root), displays = await vf.invoke('displays:list');
+  soft('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name })));
+  const outSel = soft('#setOutput', root), displays = await vf.invoke('displays:list').catch(() => []);
   outSel.replaceChildren(h('option', { value: 'auto', text: 'Auto (projector if connected)' }), ...displays.map(d => h('option', { value: String(d.id), text: d.label })), h('option', { value: 'window', text: 'Window (for testing)' }), h('option', { value: 'none', text: 'Off' }));
   outSel.value = S.settings.outputDisplay; outSel.onchange = () => { applyOutput(outSel.value); refreshDisplays(); };
-  VoiceInput.devices().then(list => { const m = $('#setMic', root); if (!m) return; m.replaceChildren(h('option', { value: '', text: 'Default' }), ...list.map(d => h('option', { value: d.id, text: d.label }))); m.value = S.settings.voice.device || ''; }).catch(() => {});
+  VoiceInput.devices().then(list => { const m = soft('#setMic', root); if (!m) return; m.replaceChildren(h('option', { value: '', text: 'Default' }), ...list.map(d => h('option', { value: d.id, text: d.label }))); m.value = S.settings.voice.device || ''; }).catch(() => {});
   const populate = () => $$('[data-key]', root).forEach(inp => {
     const v = getPath(S.settings, inp.dataset.key.replace('$T', T));
     if (inp.type === 'checkbox') inp.checked = !!v; else inp.value = v == null ? '' : v;
@@ -1140,7 +1177,7 @@ async function openSettings(tab = 'general') {
   const showTab = t => { $$('#setTabs button', root).forEach(b => b.classList.toggle('on', b.dataset.t === t)); $$('.tabpane', root).forEach(p => { p.hidden = p.dataset.p !== t; }); };
   $$('#setTabs button', root).forEach(b => { b.onclick = () => showTab(b.dataset.t); });
   showTab(tab);
-  $('#themeSel', root).onchange = e => { T = e.target.value; populate(); };
+  soft('#themeSel', root).onchange = e => { T = e.target.value; populate(); };
   root.addEventListener('change', async e => {
     const inp = e.target.closest('[data-key]'); if (!inp) return;
     const key = inp.dataset.key.replace('$T', T), cur = getPath(S.settings, key);
@@ -1160,34 +1197,107 @@ async function openSettings(tab = 'general') {
   const saveLabels = async arr => { await saveSettings({ labels: arr }); VFSlides.setCustomLabels(arr); drawLabels(); };
   const drawLabels = () => {
     const list = S.settings.labels || [];
-    $('#setLabels', root).replaceChildren(...list.map((l, i) => h('span', { class: 'lbl', style: 'background:' + labelBg(l) }, h('span', { text: l }),
+    soft('#setLabels', root).replaceChildren(...list.map((l, i) => h('span', { class: 'lbl', style: 'background:' + labelBg(l) }, h('span', { text: l }),
       h('button', { class: 'ghost', title: 'Remove this label', 'aria-label': 'Remove ' + l, text: '\u00d7', onclick: () => saveLabels(list.filter((_, k) => k !== i)) }))));
   };
-  $('#setLabelAdd', root).onclick = () => {
-    const input = $('#setLabelNew', root), v = input.value.trim(); if (!v) return;
+  soft('#setLabelAdd', root).onclick = () => {
+    const input = soft('#setLabelNew', root), v = input.value.trim(); if (!v) return;
     if ((S.settings.labels || []).some(x => x.toLowerCase() === v.toLowerCase())) { toast('That label is already in the list.', 'err'); return; }
     input.value = ''; saveLabels([...(S.settings.labels || []), v]);
   };
-  $('#setLabelNew', root).onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#setLabelAdd', root).click(); } };
-  $('#setLabelReset', root).onclick = () => saveLabels(DEFAULT_LABELS.slice());
+  soft('#setLabelNew', root).onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); soft('#setLabelAdd', root).click(); } };
+  soft('#setLabelReset', root).onclick = () => saveLabels(DEFAULT_LABELS.slice());
   drawLabels();
-  const logoInfo = () => { const l = S.settings.logoMedia; $('#logoInfo', root).textContent = l ? 'Logo background: ' + l.value.split(/[\\/]/).pop() : 'Logo background: none (plain black)'; };
+  // API.Bible: the key, the Bibles added to the Scriptures version list, and the Bibles the key can use
+  const apiAdded = () => (S.settings.apiBible && S.settings.apiBible.bibles) || [];
+  const refreshVersions = async () => {
+    S.bibleList = await vf.invoke('bibles:list');
+    soft('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name })));
+  };
+  const drawApi = async () => {
+    const u = await vf.invoke('apibible:usage').catch(() => null);
+    soft('#apiUsage', root).textContent = u ? 'Calls this month: ' + u.calls + ' of ' + u.limit + '. A chapter read is one call (a full Bible is about 1,189).' : 'Calls this month: not available right now.';
+    soft('#apiKey', root).placeholder = S.settings.apiBible && S.settings.apiBible.key ? 'A key is saved (paste a new one to replace it)' : 'Paste your API.Bible key';
+    soft('#apiAdded', root).replaceChildren(...(apiAdded().length ? apiAdded() : [h('p', { class: 'hint', text: 'None yet. Add a Bible from the list below.' })]).map(b => b.id ? h('div', { class: 'apirow' },
+      h('div', {}, h('b', { text: b.abbreviation || b.id }), ' ', h('span', { text: b.name }), h('div', { class: 'hint', text: (b.language || '') + (b.copyright ? ' \u2013 ' + b.copyright : '') })),
+      h('button', { class: 'ghost', text: 'Remove', onclick: () => removeApi(b.id) })) : b));
+  };
+  // Bibles the key can use: Download and keep saves the whole Bible on this computer (with progress); a saved Bible can be deleted
+  let foundList = [];
+  const savedIds = () => new Set(S.bibleList.filter(x => !x.builtin && !x.api).map(x => x.id));
+  const drawFound = () => {
+    const box = soft('#apiFound', root), saved = savedIds();
+    box.replaceChildren(...(foundList.length ? foundList : [h('p', { class: 'hint', text: 'No Bibles were returned for this key.' })]).map(b => {
+      const info = h('div', {}, h('b', { text: b.abbreviation || b.id }), ' ', h('span', { text: b.name }), h('div', { class: 'hint', text: (b.language || '') + (b.copyright ? ' \u2013 ' + b.copyright : '') }));
+      if (!b.id) return h('div', { class: 'apirow' }, info);
+      const row = h('div', { class: 'apirow' }, info);
+      if (saved.has(b.id)) row.append(h('span', { class: 'hint', text: 'Saved on this computer' }), h('button', { class: 'ghost', text: 'Delete copy', onclick: () => deleteSaved(b) }));
+      else row.append(h('button', { class: 'primary', text: 'Download and keep', onclick: () => downloadApi(b, row) }));
+      return row;
+    }));
+  };
+  const deleteSaved = async b => {
+    if (!confirm('Delete the copy of ' + (b.abbreviation || b.name) + ' saved on this computer? You can download it again.')) return;
+    await vf.invoke('bibles:delete', b.id);
+    if (S.settings.scripture.version === b.id) await saveSettings({ scripture: { version: 'KJV' } });
+    delete S.bibles[b.id]; await refreshVersions(); drawFound(); if (S.tab === 'scriptures') renderScriptures();
+    toast('Deleted the saved copy of ' + (b.abbreviation || b.name) + '.', 'ok');
+  };
+  const downloadApi = async (b, row) => {
+    const status = h('div', { class: 'hint', text: 'Starting the download\u2026' });
+    const stop = h('button', { class: 'ghost', text: 'Stop', title: 'Stops here; Download and keep continues from this chapter later', onclick: () => vf.invoke('apibible:cancel', b.id) });
+    row.append(status, stop);
+    const off = vf.on('apibible:progress', p => { if (p.id === b.id) status.textContent = 'Downloading: ' + p.done + ' of ' + p.total + ' chapters'; });
+    try {
+      const r = await vf.invoke('apibible:download', b);
+      toast((b.abbreviation || b.name) + ' is saved on this computer (' + r.verses + ' verses).' + (r.mismatches.length ? ' ' + r.mismatches.length + ' chapter(s) have a different verse count from the standard layout; they are kept as API.Bible gave them.' : ''), 'ok');
+      await refreshVersions(); drawFound(); drawApi();
+    } catch (e) { toast(e.message || String(e), 'err'); }
+    finally { off(); }
+  };
+  const addApi = async b => {
+    if (apiAdded().some(x => x.id === b.id)) return;
+    await saveSettings({ apiBible: { bibles: apiAdded().concat([b]) } });
+    await refreshVersions(); drawApi(); toast('Added ' + (b.abbreviation || b.name) + ' to the Scriptures version list.', 'ok');
+  };
+  const removeApi = async id => {
+    await saveSettings({ apiBible: { bibles: apiAdded().filter(x => x.id !== id) } });
+    if (S.settings.scripture.version === id) await saveSettings({ scripture: { version: 'KJV' } });
+    delete S.bibles[id]; await refreshVersions(); drawApi(); if (S.tab === 'scriptures') renderScriptures();
+  };
+  soft('#apiKeySave', root).onclick = async () => {
+    const k = soft('#apiKey', root).value.trim(); if (!k) { toast('Paste the key first.', 'err'); return; }
+    await saveSettings({ apiBible: { key: k } }); soft('#apiKey', root).value = ''; toast('API.Bible key saved on this computer.', 'ok'); drawApi();
+  };
+  soft('#apiKeyFind', root).onclick = async () => {
+    const box = soft('#apiFound', root); box.replaceChildren(h('p', { class: 'hint', text: 'Asking API.Bible\u2026' }));
+    try {
+      const k = soft('#apiKey', root).value.trim();
+      const list = await vf.invoke('apibible:list', k || '');
+      if (k) await saveSettings({ apiBible: { key: k } });
+      soft('#apiKey', root).value = '';
+      foundList = list; drawFound();
+      drawApi(); drawFound();
+    } catch (e) { box.replaceChildren(h('p', { class: 'hint', text: e.message || String(e) })); }
+  };
+  drawApi();
+  const logoInfo = () => { const l = S.settings.logoMedia; soft('#logoInfo', root).textContent = l ? 'Logo background: ' + l.value.split(/[\\/]/).pop() : 'Logo background: none (plain black)'; };
   logoInfo();
-  $('#btnLogoBg', root).onclick = async () => { const f = (await vf.invoke('dialog:files', 'Choose a logo background picture or video', ['image', 'video']))[0]; if (!f) return; await setLogoMedia({ type: isVideoPath(f) ? 'video' : 'image', path: f }); logoInfo(); };
-  $('#btnLogoClear', root).onclick = async () => { await setLogoMedia(null); logoInfo(); };
+  soft('#btnLogoBg', root).onclick = async () => { const f = (await vf.invoke('dialog:files', 'Choose a logo background picture or video', ['image', 'video']))[0]; if (!f) return; await setLogoMedia({ type: isVideoPath(f) ? 'video' : 'image', path: f }); logoInfo(); };
+  soft('#btnLogoClear', root).onclick = async () => { await setLogoMedia(null); logoInfo(); };
   // profile import
-  const inProfile = $('#inProfile', root), rep = $('#scanReport', root), prog = $('#importProg', root);
-  $('#btnBrowseProfile', root).onclick = async () => { const p = await vf.invoke('dialog:folder', 'Choose a copy of your EasyWorship profile folder'); if (p) { inProfile.value = p; await saveSettings({ profilePath: p }); $('#btnScan', root).click(); } };
-  $('#btnScan', root).onclick = async () => {
+  const inProfile = soft('#inProfile', root), rep = soft('#scanReport', root), prog = soft('#importProg', root);
+  soft('#btnBrowseProfile', root).onclick = async () => { const p = await vf.invoke('dialog:folder', 'Choose a copy of your EasyWorship profile folder'); if (p) { inProfile.value = p; await saveSettings({ profilePath: p }); soft('#btnScan', root).click(); } };
+  soft('#btnScan', root).onclick = async () => {
     if (!inProfile.value.trim()) { toast('Choose the profile folder first.', 'err'); return; }
     rep.hidden = false; rep.textContent = 'Scanning\u2026';
     const r = await vf.invoke('profile:inspect', inProfile.value.trim());
     rep.textContent = [`Profile: ${r.root || '-'}`, `Format: ${r.format}`, `Songs found: ${r.songCount}`, ...r.notes.map(n => '\u2022 ' + n), r.diagnostics.length ? '\nDatabase layout (for support):' : '', ...r.diagnostics.map(d => '  ' + d)].join('\n');
     rep.classList.toggle('err', !r.ok);
   };
-  $('#btnImport', root).onclick = async () => {
+  soft('#btnImport', root).onclick = async () => {
     const p = inProfile.value.trim(); if (!p) { toast('Choose the profile folder first.', 'err'); return; }
-    const what = { songs: $('#impSongs', root).checked, media: $('#impMedia', root).checked };
+    const what = { songs: soft('#impSongs', root).checked, media: soft('#impMedia', root).checked };
     prog.textContent = 'Importing\u2026 this can take a minute for large libraries.';
     try {
       const r = await vf.invoke('profile:import', p, what);
@@ -1196,17 +1306,17 @@ async function openSettings(tab = 'general') {
       setTab(S.tab); toast('EasyWorship profile imported.', 'ok');
     } catch (e) { prog.textContent = 'Import failed: ' + e.message; prog.classList.add('err'); }
   };
-  $('#btnImportBible', root).onclick = async () => {
-    try { const r = await vf.invoke('bibles:import'); if (!r) return; S.bibleList = await vf.invoke('bibles:list'); toast(`Imported ${r.id} (${r.verses} verses).`, 'ok'); $('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name }))); populate(); }
+  soft('#btnImportBible', root).onclick = async () => {
+    try { const r = await vf.invoke('bibles:import'); if (!r) return; S.bibleList = await vf.invoke('bibles:list'); toast(`Imported ${r.id} (${r.verses} verses).`, 'ok'); soft('#setVersion', root).replaceChildren(...S.bibleList.map(b => h('option', { value: b.id, text: b.id + ' \u2013 ' + b.name }))); populate(); }
     catch (e) { toast('Bible import failed: ' + e.message, 'err', 9000); }
   };
-  $('#btnThemeBg', root).onclick = async () => {
+  soft('#btnThemeBg', root).onclick = async () => {
     const f = (await vf.invoke('dialog:files', 'Choose a background picture or video', ['image', 'video']))[0]; if (!f) return;
     const kind = /\.(mp4|m4v|mov|avi|wmv|mkv|mpg|mpeg|webm|flv)$/i.test(f) ? 'video' : 'image';
     await saveSettings({ themes: { [T]: { bg: { kind, value: f, fit: 'cover', motion: kind === 'image' && S.settings.kenBurns ? 'kenburns' : null } } } }); populate(); rebuildAfterSettings();
   };
   vf.invoke('remote:info').then(info => {
-    const box = $('#remoteInfo', root); if (!box) return;
+    const box = soft('#remoteInfo', root); if (!box) return;
     if (!info || info.error) { box.textContent = (info && info.error) || 'Phone remote is switched off.'; return; }
     box.replaceChildren(h('div', { class: 'row' }, h('img', { src: info.qr, width: 150, height: 150, alt: 'QR code for the phone remote' }), h('div', {}, h('p', { class: 'hint', text: 'Scan with a phone on the same Wi-Fi to control the service:' }), h('code', { text: info.url }), h('p', { class: 'hint', text: 'OBS / vMix: add a Browser Source (1920\u00d71080) with this address (add &lower=1 for a lower-third caption, &bg=1 to include the background):' }), h('code', { text: info.overlay }))));
   });
@@ -1391,7 +1501,7 @@ async function init() {
   ContextMenu.on($('#schedList'), () => scheduleMenu(-1)); ContextMenu.on($('#schedEmpty'), () => scheduleMenu(-1));
   ContextMenu.on($('#prevGrid'), () => slideMenu(S.previewSel || 0)); ContextMenu.on($('#prevEmpty'), () => slideMenu(0));
   ContextMenu.on($('#live'), () => liveMenu());
-  $('#btnSettings').onclick = () => openSettings('general'); $('#modalClose').onclick = closeModal;
+  $('#btnSettings').onclick = () => openSettings('general').catch(e => toast('Settings could not open: ' + (e && e.message || e), 'err')); $('#modalClose').onclick = closeModal;
   $('#modal').addEventListener('mousedown', e => { if (e.target.id === 'modal') closeModal(); });
   $('#schedUp').onclick = () => moveSelected(-1); $('#schedDown').onclick = () => moveSelected(1); $('#schedDel').onclick = removeSchedule;
   $('#suggestGo').onclick = () => { const f = S.suggestGo; hideSuggest(); if (f) f(); }; $('#suggestNo').onclick = hideSuggest;

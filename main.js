@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, Menu, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Store, merge } = require('./src/main/store');
 const ew = require('./src/main/ew-import');
 const bibleImport = require('./src/main/bible-import');
+const apiBible = require('./src/main/apibible');
 const remoteSrv = require('./src/main/remote');
 const { Speech } = require('./src/main/speech');
 
@@ -98,8 +99,47 @@ function registerIpc() {
     return out;
   });
 
+  // API.Bible (fetch on demand): the key and the Bibles added are in settings; the text is never written to disk
+  if (!settings.apiBible) settings.apiBible = { key: '', bibles: [], usage: { month: '', calls: 0 } };
+  if (!settings.apiBible.usage) settings.apiBible.usage = { month: '', calls: 0 };
+  if (!Array.isArray(settings.apiBible.bibles)) settings.apiBible.bibles = [];
+  const apiUsage = () => { const month = new Date().toISOString().slice(0, 7), u = settings.apiBible.usage; if (u.month !== month) { u.month = month; u.calls = 0; } u.limit = apiBible.PLANS[settings.apiBible.plan || 'pro'] || apiBible.PLANS.pro; return u; };
+  // the system network settings (proxy included) are used for API.Bible
+  const apiFetch = (url, opts) => net.fetch(url, opts);
+  const apiCancel = new Set();
+  const kjvShape = () => JSON.parse(fs.readFileSync(path.join(__dirname, 'data/bibles/KJV.json'), 'utf8')).chapters.map(bk => bk.map(() => []));
+  H('apibible:list', async key => {
+    try { return await apiBible.listBibles(key || settings.apiBible.key, apiUsage(), apiFetch); }
+    finally { store.write('settings', settings); }
+  });
+  H('apibible:chapter', async (bibleId, b, c) => {
+    try { return await apiBible.fetchChapter(settings.apiBible.key, bibleId, b, c, apiUsage(), apiFetch); }
+    finally { store.write('settings', settings); }
+  });
+  H('apibible:usage', () => ({ calls: apiUsage().calls, limit: apiUsage().limit }));
+  // Download and keep: the whole Bible is saved to VerseFlow's data folder, with progress shown in Settings
+  H('apibible:download', async meta => {
+    const bibleDir = path.join(app.getPath('userData'), 'bibles');
+    const shape = JSON.parse(fs.readFileSync(path.join(__dirname, 'data/bibles/KJV.json'), 'utf8')).chapters;
+    const progress = (done, total) => send(mainWin, 'apibible:progress', { id: meta.id, done, total });
+    apiCancel.delete(meta.id);
+    try {
+      const r = await apiBible.downloadBible({ key: settings.apiBible.key, bibleId: meta.id, meta, dir: bibleDir, shape, usage: apiUsage(),
+        fetchFn: apiFetch, onProgress: progress, isCancelled: () => apiCancel.has(meta.id) });
+      settings.apiBible.bibles = (settings.apiBible.bibles || []).filter(b => b.id !== meta.id);   // now a saved Bible, not an on-demand one
+      return r;
+    } finally { store.write('settings', settings); }
+  });
+  H('apibible:cancel', id => { apiCancel.add(id); return true; });
+  // a saved Bible is removed from this computer (only the copies VerseFlow downloaded can be removed)
+  H('bibles:delete', id => {
+    const f = path.join(app.getPath('userData'), 'bibles', apiBible.safeName(id) + '.json');
+    if (!fs.existsSync(f)) return false;
+    fs.unlinkSync(f); return true;
+  });
   H('bibles:list', () => {
     const out = [], seen = new Set();
+    for (const b of (settings.apiBible && settings.apiBible.bibles) || []) { seen.add(b.id); out.push({ id: b.id, name: b.name, builtin: false, api: true, file: '' }); }
     for (const [dir, builtin] of [[path.join(__dirname, 'data/bibles'), true], [path.join(app.getPath('userData'), 'bibles'), false]]) {
       let names = []; try { names = fs.readdirSync(dir); } catch (e) { /* none */ }
       for (const n of names.filter(n => n.endsWith('.json'))) {
@@ -112,6 +152,8 @@ function registerIpc() {
     return out;
   });
   H('bibles:load', id => {
+    const added = settings.apiBible.bibles.find(b => b.id === id);
+    if (added) return { id, name: added.name, lang: added.language || 'en', license: 'API.Bible (' + (added.copyright || 'licensed') + ')', api: true, chapters: kjvShape() };
     for (const dir of [path.join(app.getPath('userData'), 'bibles'), path.join(__dirname, 'data/bibles')]) {
       const f = path.join(dir, path.basename(id) + '.json');
       if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8'));

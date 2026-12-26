@@ -98,7 +98,7 @@
 <div id="modal" hidden><div class="sheet" role="dialog" aria-modal="true"><div class="shead"><h3 id="modalTitle"></h3><button id="modalMin" class="winbtn" aria-label="Minimise" title="Minimise">&#8211;</button><button id="modalMax" class="winbtn" aria-label="Maximise" title="Maximise">&#9633;</button><button id="modalClose" class="winbtn" aria-label="Close" title="Close">&times;</button></div><div id="modalBody"></div></div></div>
 
 <template id="tplSettings">
-  <div class="tabs" id="setTabs"><button data-t="general" class="on">Profile &amp; output</button><button data-t="display">Transitions</button><button data-t="scripture">Scripture</button><button data-t="voice">Voice</button><button data-t="labels">Song labels</button><button data-t="ann">Announcements</button><button data-t="themes">Themes</button><button data-t="remote">Phone &amp; OBS</button></div>
+  <div class="tabs" id="setTabs"><button data-t="general" class="on">Profile &amp; output</button><button data-t="display">Transitions</button><button data-t="scripture">Scripture</button><button data-t="voice">Voice</button><button data-t="apibible">API.Bible</button><button data-t="labels">Song labels</button><button data-t="ann">Announcements</button><button data-t="themes">Themes</button><button data-t="remote">Phone &amp; OBS</button></div>
   <div class="tabpane" data-p="general">
     <h4>EasyWorship profile</h4>
     <p class="hint">Choose a <b>copy</b> of your EasyWorship profile folder (the one containing <code>Databases</code>). It is only read, never changed.</p>
@@ -147,6 +147,17 @@
     <label class="f">Match confidence needed <input type="range" min="0.5" max="0.95" step="0.05" data-key="voice.sensitivity"></label>
     <label class="f">Advance a slide when this much of its last line is heard <input type="range" min="0.4" max="0.95" step="0.05" data-key="voice.endCover"></label>
     <p class="hint">Speech recognition runs on this computer. The speech model is downloaded once; after that no internet is needed.</p>
+  </div>
+  <div class="tabpane" data-p="apibible" hidden>
+    <h4>API.Bible (more Bible versions)</h4>
+    <p class="hint">Get a free key at api.bible. Verses are fetched when you use them and are kept only while VerseFlow is open; they are not saved on this computer. For church use only.</p>
+    <div class="row"><input type="password" id="apiKey" placeholder="Paste your API.Bible key" aria-label="API.Bible key"><button id="apiKeySave">Save key</button><button id="apiKeyFind" class="primary">Find Bibles on my plan</button></div>
+    <div id="apiUsage" class="hint"></div>
+    <h4>Bibles in the Scriptures version list</h4>
+    <div id="apiAdded" class="apilist" aria-label="Bibles added"></div>
+    <h4>Bibles on your plan</h4>
+    <div id="apiFound" class="apilist" aria-label="Bibles on your plan"><p class="hint">Press "Find Bibles on my plan" to see the Bibles your key can use.</p></div>
+    <p class="hint">Starter plan: public-domain and open-access Bibles, up to three licensed Bibles, 5,000 calls a month. A chapter read is one call.</p>
   </div>
   <div class="tabpane" data-p="labels" hidden>
     <h4>Song labels</h4>
